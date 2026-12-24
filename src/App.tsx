@@ -347,6 +347,7 @@ function BooklyApp() {
           onUserUpdated={setUser}
           onBookingsChanged={refreshUserBookings}
         />
+        <PartnerAdBanner position="bottom" pageKey="client" />
         <OfflineIndicator />
       </>
     );
@@ -375,6 +376,7 @@ function BooklyApp() {
           onSalonCreatedOrUpdated={handleRefreshAll}
           onBookingsChanged={refreshUserBookings}
         />
+        <PartnerAdBanner position="bottom" pageKey="salon_dashboard" />
         <OfflineIndicator />
       </>
     );
@@ -404,6 +406,7 @@ function BooklyApp() {
           onNavigate={navigate}
           onRefreshAll={handleRefreshAll}
         />
+        <PartnerAdBanner position="bottom" pageKey="admin" />
         <OfflineIndicator />
       </>
     );
@@ -429,7 +432,10 @@ function BooklyApp() {
         </div>
       )}
 
-      <PartnerAdBanner position="top" />
+      <PartnerAdBanner
+        position="top"
+        pageKey={view.page === 'salon' ? `salon-${view.salonId}` : view.page}
+      />
 
       <main className="flex-1">
         {view.page === 'home' && (
@@ -476,7 +482,10 @@ function BooklyApp() {
         {view.page === 'contact' && <ContactPage />}
       </main>
 
-      <PartnerAdBanner position="bottom" />
+      <PartnerAdBanner
+        position="bottom"
+        pageKey={view.page === 'salon' ? `salon-${view.salonId}` : view.page}
+      />
       <PublicFooter onNavigate={navigate} />
       <IntegrationsHeadManager config={integrationsConfig} isPublicRoute />
       <OfflineIndicator />
@@ -498,34 +507,37 @@ const AuthGateCard: React.FC<{
   onSignIn?: () => void;
   onBack: () => void;
 }> = ({ title, description, restricted = false, onSignIn, onBack }) => (
-  <div className="min-h-screen bg-[#0B0714] flex items-center justify-center p-4">
-    <div className="w-full max-w-md rounded-3xl bg-white p-8 text-center shadow-2xl">
-      <div className="flex justify-center mb-5">
-        <BooklyLogo variant="dark" size="lg" />
-      </div>
-      <h1 className="font-display font-extrabold text-2xl text-[#120D1F]">{title}</h1>
-      <p className="text-sm text-[#5E5475] mt-2 leading-relaxed">{description}</p>
-      {restricted ? (
-        <p className="mt-4 rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-medium text-rose-700">
-          Votre compte actuel ne dispose pas des privilèges Super Administrateur.
-        </p>
-      ) : onSignIn ? (
+  <div className="min-h-screen bg-[#0B0714] flex flex-col">
+    <div className="flex-1 flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-3xl bg-white p-8 text-center shadow-2xl">
+        <div className="flex justify-center mb-5">
+          <BooklyLogo variant="dark" size="lg" />
+        </div>
+        <h1 className="font-display font-extrabold text-2xl text-[#120D1F]">{title}</h1>
+        <p className="text-sm text-[#5E5475] mt-2 leading-relaxed">{description}</p>
+        {restricted ? (
+          <p className="mt-4 rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-medium text-rose-700">
+            Votre compte actuel ne dispose pas des privilèges Super Administrateur.
+          </p>
+        ) : onSignIn ? (
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="mt-6 w-full rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold py-3.5 text-sm transition-colors cursor-pointer"
+          >
+            Continuer avec Google
+          </button>
+        ) : null}
         <button
           type="button"
-          onClick={onSignIn}
-          className="mt-6 w-full rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold py-3.5 text-sm transition-colors cursor-pointer"
+          onClick={onBack}
+          className="mt-3 w-full rounded-xl border border-[#E8E5F2] hover:bg-[#F5F3FF] text-[#4A4260] font-semibold py-2.5 text-sm transition-colors cursor-pointer"
         >
-          Continuer avec Google
+          Retour à l’accueil
         </button>
-      ) : null}
-      <button
-        type="button"
-        onClick={onBack}
-        className="mt-3 w-full rounded-xl border border-[#E8E5F2] hover:bg-[#F5F3FF] text-[#4A4260] font-semibold py-2.5 text-sm transition-colors cursor-pointer"
-      >
-        Retour à l’accueil
-      </button>
+      </div>
     </div>
+    <PartnerAdBanner position="bottom" pageKey="auth" />
   </div>
 );
 

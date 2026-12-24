@@ -7,34 +7,68 @@ const HILLTOP_SCRIPT_URL =
 const BAUVAL_KEY = 'edc8438ae7feaedc957e602f46449773';
 const BAUVAL_SCRIPT_URL = `https://bauval.org/22/${BAUVAL_KEY}`;
 
-const ROTATION_INTERVAL_MS = 20000;
+const MONETAG_VIGNETTE_ZONE = '12563483';
+const MONETAG_VIGNETTE_URL = 'https://n6wxm.com/vignette.min.js';
 
-type AdNetworkKey = 'hilltop' | 'bauval';
+const ROTATION_INTERVAL_MS = 30000;
+
+const NETWORK_ORDER = ['hilltop', 'bauval', 'monetag'] as const;
+type AdNetworkKey = (typeof NETWORK_ORDER)[number];
+
+const PAGE_OFFSET_MAP: Record<string, number> = {
+  home: 0,
+  discover: 1,
+  salon: 2,
+  about: 1,
+  contact: 2,
+  client: 0,
+  salon_dashboard: 1,
+  admin: 2,
+  auth: 1,
+};
 
 interface PartnerAdBannerProps {
   position: 'top' | 'bottom';
+  pageKey?: string;
 }
 
 /**
- * Single-instance, rotating, sandboxed ad banner for TOP and BOTTOM public slots.
- * - Alternates cleanly between HilltopAds (300x100) and bauval.org (160x300) every 20s.
- * - Top and bottom start on opposite networks so both networks always share exposure without duplicating at the same time.
- * - Strictly excluded from Super Admin, Client/Salon dashboards, booking modals, payments and QR tickets.
+ * Single-instance, rotating, sandboxed ad banner displayed discreetly on all pages.
+ * - Cycles sequentially one-by-one through all 3 networks every 30s:
+ *   1) HilltopAds (300x100)
+ *   2) bauval.org (160x300)
+ *   3) Monetag vignette (zone 12563483)
+ * - Top and bottom always display DIFFERENT networks simultaneously on public pages.
+ * - Shown as a discreet, dismissible bottom strip on private dashboards/auth screens (never inside modals, payments, or QR tickets).
  * - Isolated via sandbox="allow-scripts" (no access to cookies, Firebase Auth, DOM, pop-unders or redirects).
  */
-export const PartnerAdBanner: React.FC<PartnerAdBannerProps> = ({ position }) => {
+export const PartnerAdBanner: React.FC<PartnerAdBannerProps> = ({ position, pageKey = 'home' }) => {
   const [dismissed, setDismissed] = useState(false);
-  const [activeNetwork, setActiveNetwork] = useState<AdNetworkKey>(
-    position === 'top' ? 'hilltop' : 'bauval',
-  );
 
+  const basePageIndex = useMemo(() => {
+    const baseKey = pageKey.startsWith('salon-') ? 'salon' : pageKey;
+    const pageOffset = PAGE_OFFSET_MAP[baseKey] ?? 0;
+    const positionOffset = position === 'top' ? 0 : 1;
+    return (pageOffset + positionOffset) % NETWORK_ORDER.length;
+  }, [pageKey, position]);
+
+  const [networkIndex, setNetworkIndex] = useState<number>(basePageIndex);
+
+  // Sync to a fresh network offset whenever the user navigates to another page
+  useEffect(() => {
+    setNetworkIndex(basePageIndex);
+  }, [basePageIndex]);
+
+  // Rotate sequentially through each ad network every 30s while visible
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
-      setActiveNetwork((prev) => (prev === 'hilltop' ? 'bauval' : 'hilltop'));
+      setNetworkIndex((prev) => (prev + 1) % NETWORK_ORDER.length);
     }, ROTATION_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, []);
+
+  const activeNetwork: AdNetworkKey = NETWORK_ORDER[networkIndex];
 
   const hilltopSrcDoc = useMemo(
     () =>
@@ -48,9 +82,17 @@ export const PartnerAdBanner: React.FC<PartnerAdBannerProps> = ({ position }) =>
     [],
   );
 
+  const monetagSrcDoc = useMemo(
+    () =>
+      `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer-when-downgrade"><style>html,body{margin:0;padding:0;width:300px;height:250px;overflow:hidden;background:transparent;display:flex;align-items:center;justify-content:center;}</style></head><body><script>(function(s){s.dataset.zone='${MONETAG_VIGNETTE_ZONE}',s.src='${MONETAG_VIGNETTE_URL}'})([document.documentElement, document.body].filter(Boolean).pop().appendChild(document.createElement('script')))<\/script></body></html>`,
+    [],
+  );
+
   if (dismissed) return null;
 
-  const isHilltop = activeNetwork === 'hilltop';
+  const slotWidthClass =
+    activeNetwork === 'bauval' ? 'w-[160px]' : 'w-[300px]';
+
   const borderClass =
     position === 'top'
       ? 'bg-[#F7F6FB] border-b border-[#E8E5F2]'
@@ -63,7 +105,7 @@ export const PartnerAdBanner: React.FC<PartnerAdBannerProps> = ({ position }) =>
     >
       <div className="max-w-7xl mx-auto flex flex-col items-center gap-1.5">
         <div
-          className={`${isHilltop ? 'w-[300px]' : 'w-[160px]'} max-w-full flex items-center justify-between text-[11px] font-medium text-[#6B6182] transition-all`}
+          className={`${slotWidthClass} max-w-full flex items-center justify-between text-[11px] font-medium text-[#6B6182] transition-all`}
         >
           <span>Publicité</span>
           <button
@@ -76,10 +118,10 @@ export const PartnerAdBanner: React.FC<PartnerAdBannerProps> = ({ position }) =>
           </button>
         </div>
 
-        {isHilltop ? (
+        {activeNetwork === 'hilltop' && (
           <div className="w-[300px] h-[100px] max-w-full rounded-xl overflow-hidden border border-[#E8E5F2] bg-white shrink-0">
             <iframe
-              key={`${position}-hilltop`}
+              key={`${position}-${pageKey}-hilltop`}
               title={`Publicité HilltopAds 300x100 (${position})`}
               srcDoc={hilltopSrcDoc}
               width={300}
@@ -90,10 +132,12 @@ export const PartnerAdBanner: React.FC<PartnerAdBannerProps> = ({ position }) =>
               className="w-[300px] h-[100px] max-w-full border-0 block overflow-hidden"
             />
           </div>
-        ) : (
+        )}
+
+        {activeNetwork === 'bauval' && (
           <div className="w-[160px] h-[300px] max-w-full rounded-xl overflow-hidden border border-[#E8E5F2] bg-white shrink-0">
             <iframe
-              key={`${position}-bauval`}
+              key={`${position}-${pageKey}-bauval`}
               title={`Publicité 160x300 (${position})`}
               srcDoc={bauvalSrcDoc}
               width={160}
@@ -102,6 +146,22 @@ export const PartnerAdBanner: React.FC<PartnerAdBannerProps> = ({ position }) =>
               loading="eager"
               referrerPolicy="no-referrer-when-downgrade"
               className="w-[160px] h-[300px] max-w-full border-0 block overflow-hidden"
+            />
+          </div>
+        )}
+
+        {activeNetwork === 'monetag' && (
+          <div className="w-[300px] h-[250px] max-w-full rounded-xl overflow-hidden border border-[#E8E5F2] bg-white shrink-0">
+            <iframe
+              key={`${position}-${pageKey}-monetag`}
+              title={`Publicité Monetag (${position})`}
+              srcDoc={monetagSrcDoc}
+              width={300}
+              height={250}
+              sandbox="allow-scripts"
+              loading="eager"
+              referrerPolicy="no-referrer-when-downgrade"
+              className="w-[300px] h-[250px] max-w-full border-0 block overflow-hidden"
             />
           </div>
         )}
