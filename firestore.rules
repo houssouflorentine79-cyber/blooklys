@@ -1,0 +1,404 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 180 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'florentinehoussou4@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function isSalonOwner(salonId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/salons/$(salonId)) &&
+        get(/databases/$(database)/documents/salons/$(salonId)).data.ownerId == request.auth.uid;
+    }
+    function isValidUrl(val) {
+      return val is string && (
+        (val.size() <= 500 && (val.size() == 0 || val.matches('^https?://.*') || val.matches('^/.*'))) ||
+        (val.size() <= 85000 && val.matches('^data:image/(jpeg|png|webp);base64,.*'))
+      );
+    }
+
+    // Entity Validation Blueprints
+    function isValidPlatformConfig(data) {
+      return data.keys().hasAll(['phase', 'subscriptionPriceEur', 'subscriptionMonths', 'trialDays']) &&
+        data.phase is number && (data.phase == 1 || data.phase == 2) &&
+        data.subscriptionPriceEur is number && data.subscriptionPriceEur >= 0 && data.subscriptionPriceEur <= 1000 &&
+        data.subscriptionMonths is number && data.subscriptionMonths >= 1 && data.subscriptionMonths <= 24 &&
+        data.trialDays is number && data.trialDays >= 0 && data.trialDays <= 365;
+    }
+
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'loyaltyPoints']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'photoURL', 'role', 'salonId', 'loyaltyPoints', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('photoURL' in data) || isValidUrl(data.photoURL)) &&
+        data.role in ['client', 'salon_owner', 'employee', 'super_admin'] &&
+        (!('salonId' in data) || (data.salonId is string && data.salonId.size() <= 128)) &&
+        data.loyaltyPoints is number && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000;
+    }
+
+    function isValidSalon(data) {
+      return data.keys().hasAll(['slug', 'name', 'city', 'ownerId', 'status', 'subscriptionStatus']) &&
+        data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 120 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 100 &&
+        data.ownerId is string && data.ownerId.size() <= 128 &&
+        data.status in ['active', 'trial', 'suspended', 'pending'] &&
+        data.subscriptionStatus in ['free_phase1', 'trial', 'active', 'expired', 'declined'] &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 200)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1200)) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 240)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 180)) &&
+        (!('logoUrl' in data) || isValidUrl(data.logoUrl)) &&
+        (!('coverUrl' in data) || isValidUrl(data.coverUrl)) &&
+        (!('categories' in data) || (data.categories is list && data.categories.size() <= 12)) &&
+        (!('galleryUrls' in data) || (data.galleryUrls is list && data.galleryUrls.size() <= 30)) &&
+        (!('closedDates' in data) || (data.closedDates is list && data.closedDates.size() <= 60)) &&
+        (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
+        (!('reviewCount' in data) || (data.reviewCount is number && data.reviewCount >= 0));
+    }
+
+    function isValidService(data) {
+      return data.keys().hasAll(['name', 'category', 'priceEur', 'durationMin', 'active']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.priceEur is number && data.priceEur >= 0 && data.priceEur <= 10000 &&
+        data.durationMin is number && data.durationMin >= 5 && data.durationMin <= 600 &&
+        data.active is bool &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 400));
+    }
+
+    function isValidStaff(data) {
+      return data.keys().hasAll(['name', 'role', 'available']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 80 &&
+        data.available is bool &&
+        (!('photoUrl' in data) || isValidUrl(data.photoUrl)) &&
+        (!('specialties' in data) || (data.specialties is list && data.specialties.size() <= 10)) &&
+        (!('unavailableDates' in data) || (data.unavailableDates is list && data.unavailableDates.size() <= 90)) &&
+        (!('unavailabilityReason' in data) || (data.unavailabilityReason is string && data.unavailabilityReason.size() <= 240));
+    }
+
+    function isValidPost(data) {
+      return data.keys().hasAll(['title', 'body', 'type', 'authorId']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+        data.type in ['photo', 'video', 'promo', 'news'] &&
+        data.authorId is string && data.authorId.size() <= 128 &&
+        (!('mediaUrl' in data) || isValidUrl(data.mediaUrl));
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'rating', 'comment']) &&
+        data.authorId == request.auth.uid &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 600;
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll(['ticketCode', 'salonId', 'salonName', 'salonOwnerId', 'clientId', 'clientName', 'serviceId', 'serviceName', 'staffId', 'staffName', 'priceEur', 'date', 'time', 'slotKey', 'status']) &&
+        data.ticketCode is string && data.ticketCode.size() >= 4 && data.ticketCode.size() <= 40 &&
+        data.salonId is string && data.salonId.size() <= 128 &&
+        data.salonName is string && data.salonName.size() <= 120 &&
+        data.salonOwnerId is string && data.salonOwnerId.size() <= 128 &&
+        data.clientId is string && data.clientId.size() <= 128 &&
+        data.clientName is string && data.clientName.size() <= 120 &&
+        (!('clientEmail' in data) || (data.clientEmail is string && data.clientEmail.size() <= 180)) &&
+        (!('clientPhone' in data) || (data.clientPhone is string && data.clientPhone.size() <= 40)) &&
+        data.serviceId is string && data.serviceId.size() <= 128 &&
+        data.serviceName is string && data.serviceName.size() <= 120 &&
+        data.staffId is string && data.staffId.size() <= 128 &&
+        data.staffName is string && data.staffName.size() <= 120 &&
+        data.priceEur is number && data.priceEur >= 0 && data.priceEur <= 10000 &&
+        (!('durationMin' in data) || (data.durationMin is number && data.durationMin >= 5 && data.durationMin <= 600)) &&
+        data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.time is string && data.time.matches('^\\d{2}:\\d{2}$') &&
+        data.slotKey is string && data.slotKey.size() <= 200 &&
+        data.status in ['confirmed', 'cancelled', 'completed', 'no_show', 'staff_unavailable'] &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['pay_on_site', 'unpaid', 'paid']) &&
+        (!('reminderSent30m' in data) || data.reminderSent30m is bool) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 400));
+    }
+
+    function isValidAd(data) {
+      return data.keys().hasAll(['title', 'sponsorName', 'adType', 'network', 'placement', 'active', 'impressions', 'clicks']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.sponsorName is string && data.sponsorName.size() >= 1 && data.sponsorName.size() <= 80 &&
+        data.adType in ['banner', 'link', 'code'] &&
+        data.network in ['direct', 'adsense', 'meta', 'hilltopads', 'other'] &&
+        data.placement in ['top_banner', 'mid_banner', 'sidebar', 'footer_banner'] &&
+        data.active is bool &&
+        data.impressions is number && data.impressions >= 0 &&
+        data.clicks is number && data.clicks >= 0 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+        (!('imageUrl' in data) || isValidUrl(data.imageUrl)) &&
+        (!('targetUrl' in data) || isValidUrl(data.targetUrl)) &&
+        (!('safeEmbedCode' in data) || (data.safeEmbedCode is string && data.safeEmbedCode.size() <= 8000)) &&
+        (!('pages' in data) || (data.pages is list && data.pages.size() <= 10)) &&
+        (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 20)) &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 20));
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientUid', 'type', 'title', 'message', 'read']) &&
+        data.recipientUid is string && data.recipientUid.size() <= 128 &&
+        data.type in ['reminder_30m', 'booking_confirmed', 'booking_cancelled', 'staff_unavailable', 'phase2_offer', 'system'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+        data.read is bool;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['salonId', 'salonOwnerId', 'amountEur', 'currency', 'type', 'provider', 'status']) &&
+        data.salonId is string && data.salonId.size() <= 128 &&
+        data.salonOwnerId is string && data.salonOwnerId.size() <= 128 &&
+        data.amountEur is number && data.amountEur >= 0 && data.amountEur <= 100000 &&
+        data.currency == 'EUR' &&
+        data.type in ['subscription', 'booking'] &&
+        data.provider == 'stripe' &&
+        data.status in ['pending', 'succeeded', 'failed'];
+    }
+
+    // Health connection check doc (non-sensitive)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Platform config (Phase 1 / Phase 2 switch)
+    match /config/platform {
+      allow get: if true;
+      allow create, update: if isAdmin() && isValidPlatformConfig(incoming());
+    }
+
+    function isValidIntegrationsConfig(data) {
+      return data.keys().hasAll([
+        'gscVerificationCode', 'gscEnabled',
+        'ga4MeasurementId', 'ga4Enabled',
+        'metaPixelId', 'metaPixelEnabled',
+        'hilltopVerificationCode', 'hilltopEnabled',
+        'consentBannerEnabled', 'customMetaTags'
+      ]) &&
+        data.gscVerificationCode is string && data.gscVerificationCode.size() <= 200 &&
+        data.gscEnabled is bool &&
+        data.ga4MeasurementId is string && data.ga4MeasurementId.size() <= 40 &&
+        (data.ga4MeasurementId.size() == 0 || data.ga4MeasurementId.matches('^G-[A-Z0-9]{4,20}$')) &&
+        data.ga4Enabled is bool &&
+        data.metaPixelId is string && data.metaPixelId.size() <= 30 &&
+        (data.metaPixelId.size() == 0 || data.metaPixelId.matches('^[0-9]{6,25}$')) &&
+        data.metaPixelEnabled is bool &&
+        data.hilltopVerificationCode is string && data.hilltopVerificationCode.size() <= 200 &&
+        data.hilltopEnabled is bool &&
+        data.consentBannerEnabled is bool &&
+        data.customMetaTags is list && data.customMetaTags.size() <= 15;
+    }
+
+    // Public non-secret site verification tags & consented tracking IDs
+    match /config/integrations {
+      allow get: if true;
+      allow create, update: if isAdmin() && isValidIntegrationsConfig(incoming());
+    }
+
+    // Admins registry
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
+      allow create, update, delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // Private User Profiles (strict PII isolation)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+        isValidUser(incoming(), userId) &&
+        (isAdmin() || (incoming().role == 'client' && incoming().loyaltyPoints == 0));
+      allow update: if isSignedIn() && isValidId(userId) && isValidUser(incoming(), userId) && (
+        isAdmin() || (
+          request.auth.uid == userId &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoURL', 'salonId', 'updatedAt'])
+        ) || (
+          request.auth.uid == userId &&
+          incoming().role == existing().role &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['loyaltyPoints', 'updatedAt']) &&
+          incoming().loyaltyPoints <= existing().loyaltyPoints + 25 &&
+          incoming().loyaltyPoints >= 0
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Salons (public profiles, owner/admin write)
+    match /salons/{salonId} {
+      allow get: if isValidId(salonId) && (existing().status in ['active', 'trial'] || isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if resource.data.status in ['active', 'trial'] || isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(salonId) && isValidSalon(incoming()) && (
+        isAdmin() || (
+          incoming().ownerId == request.auth.uid &&
+          incoming().status in ['active', 'trial'] &&
+          incoming().subscriptionStatus in ['free_phase1', 'trial'] &&
+          (!('verified' in incoming()) || incoming().verified == false)
+        )
+      );
+      allow update: if isSignedIn() && isValidId(salonId) && isValidSalon(incoming()) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().verified == existing().verified &&
+          incoming().status == existing().status &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'tagline', 'description', 'address', 'city', 'phone', 'email',
+            'logoUrl', 'coverUrl', 'categories', 'galleryUrls', 'hours', 'closedDates',
+            'subscriptionStatus', 'phase2Decision', 'trialEndsAt', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(salonId);
+
+      // Services subcollection
+      match /services/{serviceId} {
+        allow read: if true;
+        allow create, update: if isValidId(serviceId) && isValidService(incoming()) && (isAdmin() || isSalonOwner(salonId));
+        allow delete: if isValidId(serviceId) && (isAdmin() || isSalonOwner(salonId));
+      }
+
+      // Staff subcollection
+      match /staff/{staffId} {
+        allow read: if true;
+        allow create, update: if isValidId(staffId) && isValidStaff(incoming()) && (isAdmin() || isSalonOwner(salonId));
+        allow delete: if isValidId(staffId) && (isAdmin() || isSalonOwner(salonId));
+      }
+
+      // Posts / Gallery / Promotions subcollection
+      match /posts/{postId} {
+        allow read: if true;
+        allow create, update: if isValidId(postId) && isValidPost(incoming()) && (isAdmin() || isSalonOwner(salonId));
+        allow delete: if isValidId(postId) && (isAdmin() || isSalonOwner(salonId));
+      }
+
+      // Reviews subcollection
+      match /reviews/{reviewId} {
+        allow read: if true;
+        allow create: if isSignedIn() && isValidId(reviewId) && isValidReview(incoming()) &&
+          exists(/databases/$(database)/documents/salons/$(salonId));
+        allow delete: if isSignedIn() && isValidId(reviewId) && (isAdmin() || isSalonOwner(salonId) || existing().authorId == request.auth.uid);
+      }
+    }
+
+    // Atomic double-booking prevention locks
+    match /bookingSlots/{slotKey} {
+      allow get: if isValidId(slotKey);
+      allow list: if resource.data.salonId is string;
+      allow create: if isSignedIn() && isValidId(slotKey) &&
+        incoming().keys().hasAll(['salonId', 'staffId', 'date', 'time', 'bookingId', 'createdBy']) &&
+        incoming().createdBy == request.auth.uid &&
+        !exists(/databases/$(database)/documents/bookingSlots/$(slotKey));
+      allow delete: if isSignedIn() && isValidId(slotKey) &&
+        (isAdmin() || existing().createdBy == request.auth.uid || isSalonOwner(existing().salonId));
+    }
+
+    // Bookings (strictly isolated to client, salon owner, or Super Admin)
+    match /bookings/{bookingId} {
+      allow get: if isSignedIn() && isValidId(bookingId) && (
+        existing().clientId == request.auth.uid ||
+        existing().salonOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.clientId == request.auth.uid ||
+        resource.data.salonOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(bookingId) && isValidBooking(incoming()) &&
+        incoming().clientId == request.auth.uid &&
+        incoming().status == 'confirmed' &&
+        exists(/databases/$(database)/documents/salons/$(incoming().salonId));
+      allow update: if isSignedIn() && isValidId(bookingId) && isValidBooking(incoming()) && (
+        isAdmin() || (
+          (existing().clientId == request.auth.uid || existing().salonOwnerId == request.auth.uid) &&
+          existing().status in ['confirmed'] &&
+          incoming().clientId == existing().clientId &&
+          incoming().salonId == existing().salonId &&
+          incoming().salonOwnerId == existing().salonOwnerId &&
+          incoming().ticketCode == existing().ticketCode &&
+          incoming().priceEur == existing().priceEur &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reminderSent30m', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(bookingId);
+    }
+
+    // Advertisements (Super Admin full control; public read of active ads + atomic stat increment)
+    match /ads/{adId} {
+      allow get: if isValidId(adId) && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin() && isValidId(adId) && isValidAd(incoming());
+      allow update: if isValidId(adId) && isValidAd(incoming()) && (
+        isAdmin() || (
+          existing().active == true &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['impressions', 'clicks']) &&
+          incoming().impressions >= existing().impressions &&
+          incoming().impressions <= existing().impressions + 1 &&
+          incoming().clicks >= existing().clicks &&
+          incoming().clicks <= existing().clicks + 1
+        )
+      );
+      allow delete: if isAdmin() && isValidId(adId);
+    }
+
+    // Notifications & automatic 30-min reminders
+    match /notifications/{notifId} {
+      allow get: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(notifId) && isValidNotification(incoming());
+      allow update: if isSignedIn() && isValidId(notifId) && isValidNotification(incoming()) &&
+        (isAdmin() || (existing().recipientUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read'])));
+      allow delete: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || isAdmin());
+    }
+
+    // Payments history (no card numbers ever stored)
+    match /payments/{paymentId} {
+      allow get: if isSignedIn() && isValidId(paymentId) && (existing().salonOwnerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.salonOwnerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(paymentId) && isValidPayment(incoming()) &&
+        (isAdmin() || (incoming().salonOwnerId == request.auth.uid && incoming().status == 'pending'));
+      allow update, delete: if isAdmin() && isValidId(paymentId);
+    }
+
+    // Super Admin audit logs
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) &&
+        incoming().keys().hasAll(['actorUid', 'action', 'summary']) &&
+        incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

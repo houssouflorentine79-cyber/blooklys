@@ -1,0 +1,265 @@
+{
+  "entities": {
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Global Bookly platform settings including Phase 1 / Phase 2 monetization switch",
+      "type": "object",
+      "properties": {
+        "phase": { "type": "number", "enum": [1, 2] },
+        "phase2Date": { "type": "string", "maxLength": 40 },
+        "subscriptionPriceEur": { "type": "number" },
+        "subscriptionMonths": { "type": "number" },
+        "trialDays": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["phase", "subscriptionPriceEur", "subscriptionMonths", "trialDays"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user account profile",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["client", "salon_owner", "employee", "super_admin"] },
+        "salonId": { "type": "string", "maxLength": 128 },
+        "loyaltyPoints": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "loyaltyPoints"]
+    },
+    "Salon": {
+      "title": "Salon",
+      "description": "Public salon business profile and subscription status",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "address": { "type": "string", "maxLength": 240 },
+        "city": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 180 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "coverUrl": { "type": "string", "maxLength": 500 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "trial", "suspended", "pending"] },
+        "verified": { "type": "boolean" },
+        "subscriptionStatus": { "type": "string", "enum": ["free_phase1", "trial", "active", "expired", "declined"] },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "name", "city", "ownerId", "status", "subscriptionStatus"]
+    },
+    "Service": {
+      "title": "Service",
+      "description": "Hair or beauty service offered by a salon",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 400 },
+        "priceEur": { "type": "number" },
+        "durationMin": { "type": "number" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name", "category", "priceEur", "durationMin", "active"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Stylist or barber working at a salon, including unavailability dates",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 80 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "specialties": { "type": "array" },
+        "unavailableDates": { "type": "array" },
+        "available": { "type": "boolean" }
+      },
+      "required": ["name", "role", "available"]
+    },
+    "SalonPost": {
+      "title": "SalonPost",
+      "description": "Salon news, promotion, photo, or video update",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["photo", "video", "promo", "news"] },
+        "mediaUrl": { "type": "string", "maxLength": 500 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "type", "authorId"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Verified client review on a salon",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "rating", "comment"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Verified appointment booking with unique ticket code and QR payload",
+      "type": "object",
+      "properties": {
+        "ticketCode": { "type": "string", "maxLength": 40 },
+        "salonId": { "type": "string", "maxLength": 128 },
+        "salonName": { "type": "string", "maxLength": 120 },
+        "salonOwnerId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "clientEmail": { "type": "string", "maxLength": 180 },
+        "serviceId": { "type": "string", "maxLength": 128 },
+        "serviceName": { "type": "string", "maxLength": 120 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "staffName": { "type": "string", "maxLength": 120 },
+        "priceEur": { "type": "number" },
+        "durationMin": { "type": "number" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "time": { "type": "string", "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "slotKey": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["confirmed", "cancelled", "completed", "no_show", "staff_unavailable"] },
+        "paymentStatus": { "type": "string", "enum": ["pay_on_site", "unpaid", "paid"] },
+        "reminderSent30m": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketCode", "salonId", "salonName", "salonOwnerId", "clientId", "clientName", "serviceId", "serviceName", "staffId", "staffName", "priceEur", "date", "time", "slotKey", "status"]
+    },
+    "BookingSlot": {
+      "title": "BookingSlot",
+      "description": "Atomic lock document preventing double-bookings for a salon stylist date and time",
+      "type": "object",
+      "properties": {
+        "salonId": { "type": "string", "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 10 },
+        "time": { "type": "string", "maxLength": 5 },
+        "bookingId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["salonId", "staffId", "date", "time", "bookingId", "createdBy"]
+    },
+    "Advertisement": {
+      "title": "Advertisement",
+      "description": "Super Admin managed ad campaign with safe placement controls",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 300 },
+        "sponsorName": { "type": "string", "maxLength": 80 },
+        "adType": { "type": "string", "enum": ["banner", "link", "code"] },
+        "network": { "type": "string", "enum": ["direct", "adsense", "meta", "hilltopads", "other"] },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "targetUrl": { "type": "string", "maxLength": 500 },
+        "safeEmbedCode": { "type": "string", "maxLength": 8000 },
+        "pages": { "type": "array" },
+        "placement": { "type": "string", "enum": ["top_banner", "mid_banner", "sidebar", "footer_banner"] },
+        "active": { "type": "boolean" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "impressions": { "type": "number" },
+        "clicks": { "type": "number" }
+      },
+      "required": ["title", "sponsorName", "adType", "network", "placement", "active", "impressions", "clicks"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification and 30-minute automatic appointment reminder",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["reminder_30m", "booking_confirmed", "booking_cancelled", "staff_unavailable", "phase2_offer", "system"] },
+        "title": { "type": "string", "maxLength": 140 },
+        "message": { "type": "string", "maxLength": 400 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "type", "title", "message", "read"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Subscription and booking payment record (no card numbers stored)",
+      "type": "object",
+      "properties": {
+        "salonId": { "type": "string", "maxLength": 128 },
+        "salonOwnerId": { "type": "string", "maxLength": 128 },
+        "amountEur": { "type": "number" },
+        "currency": { "type": "string", "enum": ["EUR"] },
+        "type": { "type": "string", "enum": ["subscription", "booking"] },
+        "provider": { "type": "string", "enum": ["stripe"] },
+        "status": { "type": "string", "enum": ["pending", "succeeded", "failed"] },
+        "invoiceNumber": { "type": "string", "maxLength": 60 },
+        "periodMonths": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["salonId", "salonOwnerId", "amountEur", "currency", "type", "provider", "status"]
+    },
+    "IntegrationsConfig": {
+      "title": "IntegrationsConfig",
+      "description": "Public non-secret site verification tags and consented analytics IDs managed from Super Admin",
+      "type": "object",
+      "properties": {
+        "gscVerificationCode": { "type": "string", "maxLength": 200 },
+        "gscEnabled": { "type": "boolean" },
+        "ga4MeasurementId": { "type": "string", "maxLength": 40 },
+        "ga4Enabled": { "type": "boolean" },
+        "metaPixelId": { "type": "string", "maxLength": 30 },
+        "metaPixelEnabled": { "type": "boolean" },
+        "hilltopVerificationCode": { "type": "string", "maxLength": 200 },
+        "hilltopEnabled": { "type": "boolean" },
+        "consentBannerEnabled": { "type": "boolean" },
+        "customMetaTags": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["gscVerificationCode", "gscEnabled", "ga4MeasurementId", "ga4Enabled", "metaPixelId", "metaPixelEnabled", "hilltopVerificationCode", "hilltopEnabled", "consentBannerEnabled", "customMetaTags"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Important platform and Super Admin activity log",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "action": { "type": "string", "maxLength": 100 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action", "summary"]
+    }
+  },
+  "firestore": {
+    "/config/platform": { "schema": { "$ref": "PlatformConfig" }, "description": "Global platform configuration and Phase 1/2 toggle" },
+    "/config/integrations": { "schema": { "$ref": "IntegrationsConfig" }, "description": "Public verification meta tags and consented analytics configuration" },
+    "/users/{userId}": { "schema": { "$ref": "UserProfile" }, "description": "Private user profiles isolated to owner or Super Admin" },
+    "/salons/{salonId}": { "schema": { "$ref": "Salon" }, "description": "Public salon profiles with owner/admin controls" },
+    "/salons/{salonId}/services/{serviceId}": { "schema": { "$ref": "Service" }, "description": "Salon service catalog" },
+    "/salons/{salonId}/staff/{staffId}": { "schema": { "$ref": "StaffMember" }, "description": "Salon staff and unavailability" },
+    "/salons/{salonId}/posts/{postId}": { "schema": { "$ref": "SalonPost" }, "description": "Salon publications, photos, videos and promos" },
+    "/salons/{salonId}/reviews/{reviewId}": { "schema": { "$ref": "Review" }, "description": "Client reviews" },
+    "/bookings/{bookingId}": { "schema": { "$ref": "Booking" }, "description": "Reservations with QR tickets" },
+    "/bookingSlots/{slotKey}": { "schema": { "$ref": "BookingSlot" }, "description": "Double-booking lock records" },
+    "/ads/{adId}": { "schema": { "$ref": "Advertisement" }, "description": "Super Admin ad placements and stats" },
+    "/notifications/{notifId}": { "schema": { "$ref": "Notification" }, "description": "User alerts and 30-min reminders" },
+    "/payments/{paymentId}": { "schema": { "$ref": "Payment" }, "description": "Subscription and booking payments" },
+    "/auditLogs/{logId}": { "schema": { "$ref": "AuditLog" }, "description": "Platform audit logs for Super Admin" }
+  }
+}

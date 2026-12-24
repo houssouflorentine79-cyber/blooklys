@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0B0714"/>
+  <defs>
+    <radialGradient id="g" cx="50%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#7C3AED" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#0B0714" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bg" x1="120" y1="100" x2="390" y2="410" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A78BFA"/>
+      <stop offset="50%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#5B21B6"/>
+    </linearGradient>
+    <linearGradient id="crown" x1="200" y1="88" x2="310" y2="145" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#g)"/>
+  <path d="M196 146 L216 106 L256 130 L296 106 L316 146 Z" fill="url(#crown)"/>
+  <path d="M174 166 H274 C324 166 356 192 356 232 C356 258 340 278 318 286 C348 295 368 318 368 352 C368 398 332 426 276 426 H174 C162 426 154 418 154 406 V186 C154 174 162 166 174 166 Z M212 214 V266 H266 C288 266 300 256 300 240 C300 224 288 214 266 214 H212 Z M212 312 V378 H274 C298 378 312 366 312 345 C312 324 298 312 274 312 H212 Z" fill="url(#bg)"/>
+</svg>

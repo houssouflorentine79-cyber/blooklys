@@ -1,0 +1,6 @@
+{
+  "name": "Bookly",
+  "description": "Bookly — Plateforme professionnelle de réservation en ligne pour salons de coiffure et instituts de beauté, avec tickets QR code, espace pro, gestion des publicités et administration complète. Fait par Franck DTN.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
