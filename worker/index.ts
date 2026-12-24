@@ -133,21 +133,25 @@ export default {
 
     // Check Backblaze / Backlabz B2 and optional Cloudflare R2 status (never exposes secrets)
     if (pathname === '/api/storage/status' && method === 'GET') {
-      const endpoint = Boolean(env.B2_ENDPOINT?.trim());
-      const bucket = Boolean(env.B2_BUCKET_NAME?.trim());
-      const keyId = Boolean(env.B2_KEY_ID?.trim());
-      const appKey = Boolean(env.B2_APPLICATION_KEY?.trim());
-      const b2Configured = endpoint && bucket && keyId && appKey;
+      const endpoint = env.B2_ENDPOINT?.trim() || '';
+      const bucket = env.B2_BUCKET_NAME?.trim() || '';
+      const keyId = env.B2_KEY_ID?.trim() || '';
+      const appKey = env.B2_APPLICATION_KEY?.trim() || '';
+      const b2Configured = Boolean(endpoint && bucket && keyId && appKey);
       const r2Configured = Boolean(env.BOOKLY_MEDIA);
+      const mask = (v: string) => (v.length >= 6 ? `${v.slice(0, 2)}••••••••${v.slice(-2)}` : v ? '••••••' : null);
 
       return jsonResponse({
         provider: r2Configured ? 'cloudflare_r2_and_b2' : 'backblaze_b2',
         configured: b2Configured || r2Configured,
         b2Configured,
         r2Configured,
-        bucketName: b2Configured ? env.B2_BUCKET_NAME : null,
-        region: env.B2_REGION || null,
+        bucketName: bucket || null,
+        region: env.B2_REGION?.trim() || null,
+        endpoint: endpoint || null,
         publicBaseUrl: env.B2_PUBLIC_BASE_URL || env.R2_PUBLIC_BASE_URL || null,
+        maskedKeyId: mask(keyId),
+        maskedAppKey: mask(appKey),
         missingVars: [
           !endpoint && 'B2_ENDPOINT',
           !bucket && 'B2_BUCKET_NAME',
@@ -155,6 +159,149 @@ export default {
           !appKey && 'B2_APPLICATION_KEY',
         ].filter(Boolean),
       });
+    }
+
+    // Live Backblaze B2 verification & usage check (strictly server-side, never stores/logs raw secrets)
+    if (pathname === '/api/storage/b2/verify' && method === 'POST') {
+      const startedAt = Date.now();
+      const parsed = await readJsonSafe(request);
+      if (!parsed.ok) return parsed.response;
+
+      const mask = (v: string) => (v.length >= 6 ? `${v.slice(0, 2)}••••••••${v.slice(-2)}` : v ? '••••••' : null);
+      const body = parsed.data;
+      const mode = body.mode === 'key_only' ? 'key_only' : 'full';
+      const rawKeyId = (typeof body.keyId === 'string' && body.keyId.trim()) || env.B2_KEY_ID?.trim() || '';
+      const rawAppKey =
+        (typeof body.applicationKey === 'string' && body.applicationKey.trim()) ||
+        env.B2_APPLICATION_KEY?.trim() ||
+        '';
+      const bucketName =
+        (typeof body.bucketName === 'string' && body.bucketName.trim()) || env.B2_BUCKET_NAME?.trim() || '';
+      const region =
+        (typeof body.region === 'string' && body.region.trim()) || env.B2_REGION?.trim() || '';
+      const endpoint =
+        (typeof body.endpoint === 'string' && body.endpoint.trim()) || env.B2_ENDPOINT?.trim() || '';
+
+      if (rawKeyId.length > 128 || rawAppKey.length > 200 || bucketName.length > 120 || region.length > 60) {
+        return jsonResponse({ ok: false, error: 'Paramètres Backblaze B2 invalides.' }, 400);
+      }
+      if (!rawKeyId || !rawAppKey) {
+        return jsonResponse(
+          {
+            ok: false,
+            configured: false,
+            latencyMs: Date.now() - startedAt,
+            error: 'Renseignez Key ID et Application Key (ou configurez B2_KEY_ID et B2_APPLICATION_KEY côté serveur).',
+          },
+          400,
+        );
+      }
+
+      try {
+        const basicAuth = btoa(`${rawKeyId}:${rawAppKey}`);
+        const authResp = await fetch('https://api.backblazeb2.com/b2api/v2/b2_authorize_account', {
+          method: 'GET',
+          headers: { Authorization: `Basic ${basicAuth}` },
+        });
+        if (!authResp.ok) {
+          return jsonResponse({
+            ok: false,
+            verified: false,
+            maskedKeyId: mask(rawKeyId),
+            maskedAppKey: mask(rawAppKey),
+            latencyMs: Date.now() - startedAt,
+            error: `Authentification Backblaze B2 refusée (HTTP ${authResp.status}). Vérifiez Key ID et Application Key.`,
+          });
+        }
+        const authData = (await authResp.json()) as {
+          accountId: string;
+          authorizationToken: string;
+          apiUrl: string;
+          allowed?: { bucketId?: string; bucketName?: string };
+        };
+
+        let bucketId = authData.allowed?.bucketId || null;
+        let resolvedBucketName = bucketName || authData.allowed?.bucketName || '';
+
+        if (!bucketId && authData.apiUrl && authData.accountId) {
+          try {
+            const listResp = await fetch(`${authData.apiUrl}/b2api/v2/b2_list_buckets`, {
+              method: 'POST',
+              headers: {
+                Authorization: authData.authorizationToken,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                accountId: authData.accountId,
+                ...(resolvedBucketName ? { bucketName: resolvedBucketName } : {}),
+              }),
+            });
+            if (listResp.ok) {
+              const listData = (await listResp.json()) as {
+                buckets?: Array<{ bucketId: string; bucketName: string }>;
+              };
+              const found = resolvedBucketName
+                ? listData.buckets?.find((b) => b.bucketName === resolvedBucketName)
+                : listData.buckets?.[0];
+              if (found) {
+                bucketId = found.bucketId;
+                resolvedBucketName = found.bucketName;
+              }
+            }
+          } catch {
+            // non-blocking
+          }
+        }
+
+        let fileCount: number | null = null;
+        let usedBytes: number | null = null;
+        if (mode === 'full' && bucketId && authData.apiUrl) {
+          try {
+            const filesResp = await fetch(`${authData.apiUrl}/b2api/v2/b2_list_file_names`, {
+              method: 'POST',
+              headers: {
+                Authorization: authData.authorizationToken,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ bucketId, maxFileCount: 1000 }),
+            });
+            if (filesResp.ok) {
+              const filesData = (await filesResp.json()) as {
+                files?: Array<{ contentLength?: number }>;
+              };
+              const files = filesData.files || [];
+              fileCount = files.length;
+              usedBytes = files.reduce((sum, f) => sum + (Number(f.contentLength) || 0), 0);
+            }
+          } catch {
+            // non-blocking
+          }
+        }
+
+        return jsonResponse({
+          ok: true,
+          verified: true,
+          bucketName: resolvedBucketName || bucketName || null,
+          region: region || null,
+          endpoint: endpoint || null,
+          maskedKeyId: mask(rawKeyId),
+          maskedAppKey: mask(rawAppKey),
+          fileCount,
+          usedBytes,
+          latencyMs: Date.now() - startedAt,
+          message: mode === 'key_only' ? 'Clé Backblaze B2 vérifiée.' : 'Connexion Backblaze B2 réussie.',
+          usedServerEnv: !(typeof body.keyId === 'string' && body.keyId.trim()),
+        });
+      } catch (err) {
+        return jsonResponse({
+          ok: false,
+          verified: false,
+          maskedKeyId: mask(rawKeyId),
+          maskedAppKey: mask(rawAppKey),
+          latencyMs: Date.now() - startedAt,
+          error: err instanceof Error ? err.message : 'Erreur réseau lors de la vérification Backblaze B2.',
+        });
+      }
     }
 
     // Validate media upload metadata

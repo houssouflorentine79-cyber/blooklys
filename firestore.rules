@@ -228,6 +228,19 @@ service cloud.firestore {
       allow create, update: if isAdmin() && isValidIntegrationsConfig(incoming());
     }
 
+    // Super Admin-only non-secret storage display metadata (raw API secrets NEVER stored here)
+    match /config/storage {
+      allow get: if isAdmin();
+      allow create, update: if isAdmin() &&
+        !('applicationKey' in incoming()) &&
+        !('keyId' in incoming()) &&
+        !('secretKey' in incoming()) &&
+        (!('bucketName' in incoming()) || (incoming().bucketName is string && incoming().bucketName.size() <= 120)) &&
+        (!('region' in incoming()) || (incoming().region is string && incoming().region.size() <= 60)) &&
+        (!('endpoint' in incoming()) || isValidUrl(incoming().endpoint)) &&
+        (!('quotaGb' in incoming()) || (incoming().quotaGb is number && incoming().quotaGb > 0 && incoming().quotaGb <= 10000));
+    }
+
     // Admins registry
     match /admins/{adminId} {
       allow get: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
