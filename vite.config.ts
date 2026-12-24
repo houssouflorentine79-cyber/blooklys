@@ -49,7 +49,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/google[a-z0-9]+\.html$/i],
+          navigateFallbackDenylist: [/^\/api\//, /^\/google[a-z0-9]+\.html$/i, /^\/monetag-sw\.js$/i],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

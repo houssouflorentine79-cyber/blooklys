@@ -297,7 +297,7 @@ export default {
       if (!parsed.ok) return parsed.response;
 
       const { targetUrl, imageUrl, network, embedCode } = parsed.data;
-      const allowedNetworks = new Set(['direct', 'adsense', 'meta', 'hilltopads', 'other']);
+      const allowedNetworks = new Set(['direct', 'adsense', 'meta', 'hilltopads', 'monetag', 'other']);
       const errors: string[] = [];
 
       if (targetUrl && !isSafeHttpUrl(targetUrl)) {

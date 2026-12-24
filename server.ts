@@ -192,7 +192,7 @@ app.post('/api/bookings/verify-slot', (req, res) => {
 // Server-side ad URL & embed snippet validator (defense-in-depth alongside sandboxed iframe)
 app.post('/api/ads/sanitize-check', (req, res) => {
   const { targetUrl, imageUrl, network, embedCode } = req.body ?? {};
-  const allowedNetworks = new Set(['direct', 'adsense', 'meta', 'hilltopads', 'other']);
+  const allowedNetworks = new Set(['direct', 'adsense', 'meta', 'hilltopads', 'monetag', 'other']);
   const errors: string[] = [];
 
   if (targetUrl && !isSafeHttpUrl(targetUrl)) {

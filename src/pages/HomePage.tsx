@@ -228,15 +228,6 @@ export const HomePage: React.FC<HomePageProps> = ({
               >
                 Inscrire mon salon
               </button>
-              {isAdmin && onSeedSample && (
-                <button
-                  type="button"
-                  onClick={onSeedSample}
-                  className="rounded-xl border border-[#C4B5FD] bg-white hover:bg-[#F5F3FF] text-[#5B21B6] px-5 py-2.5 text-sm font-semibold transition-colors cursor-pointer"
-                >
-                  Initialiser 3 salons de départ
-                </button>
-              )}
             </div>
           </div>
         )}

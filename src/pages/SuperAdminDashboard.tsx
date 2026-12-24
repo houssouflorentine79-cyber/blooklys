@@ -39,7 +39,13 @@ import {
   Database,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
-import { exportCsv, logAdminAction, seedInitialSalons } from '../lib/booklyService';
+import {
+  deleteSalonAndSubcollections,
+  deleteTestSalons,
+  exportCsv,
+  logAdminAction,
+  TEST_SALON_IDS,
+} from '../lib/booklyService';
 import type {
   AdPage,
   AdPlacement,
@@ -125,6 +131,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [metaPixelEnabled, setMetaPixelEnabled] = useState(Boolean(integrationsConfig.metaPixelEnabled));
   const [hilltopCode, setHilltopCode] = useState(integrationsConfig.hilltopVerificationCode || '');
   const [hilltopEnabled, setHilltopEnabled] = useState(Boolean(integrationsConfig.hilltopEnabled));
+  const [monetagCode, setMonetagCode] = useState(integrationsConfig.monetagVerificationCode || '');
+  const [monetagZoneId, setMonetagZoneId] = useState(integrationsConfig.monetagZoneId || '');
+  const [monetagEnabled, setMonetagEnabled] = useState(Boolean(integrationsConfig.monetagEnabled));
+  const [confirmDeleteSalonId, setConfirmDeleteSalonId] = useState<string | null>(null);
   const [consentBannerEnabled, setConsentBannerEnabled] = useState(
     integrationsConfig.consentBannerEnabled !== false,
   );
@@ -150,6 +160,9 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     setMetaPixelEnabled(Boolean(integrationsConfig.metaPixelEnabled));
     setHilltopCode(integrationsConfig.hilltopVerificationCode || '');
     setHilltopEnabled(Boolean(integrationsConfig.hilltopEnabled));
+    setMonetagCode(integrationsConfig.monetagVerificationCode || '');
+    setMonetagZoneId(integrationsConfig.monetagZoneId || '');
+    setMonetagEnabled(Boolean(integrationsConfig.monetagEnabled));
     setConsentBannerEnabled(integrationsConfig.consentBannerEnabled !== false);
     setCustomTags(integrationsConfig.customMetaTags || []);
   }, [integrationsConfig]);
@@ -348,15 +361,31 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     setAdPages((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
   };
 
-  const handleSeed = async () => {
+  const hasTestSalons = salons.some((s) =>
+    (TEST_SALON_IDS as readonly string[]).includes(s.id),
+  );
+
+  const handleDeleteTestSalons = async () => {
     setSeeding(true);
     try {
-      await seedInitialSalons(admin.uid);
-      await logAdminAction(admin.uid, admin.email, 'seed_salons', '3 salons de départ créés');
+      const count = await deleteTestSalons();
+      await logAdminAction(
+        admin.uid,
+        admin.email,
+        'delete_test_salons',
+        `${count} salon(s) test supprimé(s)`,
+      );
       onRefreshAll();
     } finally {
       setSeeding(false);
     }
+  };
+
+  const handleDeleteSalon = async (salon: Salon) => {
+    await deleteSalonAndSubcollections(salon.id);
+    await logAdminAction(admin.uid, admin.email, 'salon_deleted', `Salon supprimé : ${salon.name}`);
+    setConfirmDeleteSalonId(null);
+    onRefreshAll();
   };
 
   const handleAddCustomTag = () => {
@@ -389,6 +418,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     const cleanGa4 = ga4Id.trim().toUpperCase();
     const cleanPixel = metaPixelId.trim();
     const cleanHilltop = hilltopCode.trim();
+    const cleanMonetagCode = monetagCode.trim();
+    const cleanMonetagZone = monetagZoneId.trim();
 
     if (cleanGsc && (cleanGsc.length > 200 || /[<>]/.test(cleanGsc))) {
       setIntError('Jeton Google Search Console invalide (collez uniquement la valeur de content="...").');
@@ -406,6 +437,14 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       setIntError('Jeton de vérification HilltopAds invalide (valeur content="..." uniquement).');
       return;
     }
+    if (cleanMonetagCode && (cleanMonetagCode.length > 200 || /[<>]/.test(cleanMonetagCode))) {
+      setIntError('Jeton de vérification Monetag invalide (valeur content="..." uniquement).');
+      return;
+    }
+    if (cleanMonetagZone && !/^[0-9]{1,20}$/.test(cleanMonetagZone)) {
+      setIntError('Zone ID Monetag invalide (chiffres uniquement, ex : 12563347).');
+      return;
+    }
 
     setIntSaving(true);
     try {
@@ -418,6 +457,9 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         metaPixelEnabled,
         hilltopVerificationCode: cleanHilltop,
         hilltopEnabled,
+        monetagVerificationCode: cleanMonetagCode,
+        monetagZoneId: cleanMonetagZone,
+        monetagEnabled,
         consentBannerEnabled,
         customMetaTags: customTags.slice(0, 15),
         updatedAt: new Date().toISOString(),
@@ -507,14 +549,14 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-2.5">
-            {salons.length === 0 && (
+            {hasTestSalons && (
               <button
                 type="button"
                 disabled={seeding}
-                onClick={handleSeed}
-                className="rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white px-4 py-2 text-xs font-semibold cursor-pointer"
+                onClick={handleDeleteTestSalons}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
               >
-                {seeding ? 'Initialisation...' : 'Initialiser 3 salons'}
+                {seeding ? 'Suppression...' : 'Supprimer les salons test'}
               </button>
             )}
             <button
@@ -646,6 +688,34 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         >
                           {s.status === 'suspended' ? 'Réactiver' : 'Suspendre'}
                         </button>
+                        {confirmDeleteSalonId === s.id ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSalon(s)}
+                              className="rounded-xl bg-rose-600 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                            >
+                              Confirmer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteSalonId(null)}
+                              className="rounded-xl bg-slate-100 text-slate-700 px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteSalonId(s.id)}
+                            className="p-1.5 rounded-xl text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            title="Supprimer ce salon"
+                            aria-label="Supprimer ce salon"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -707,6 +777,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                   <option value="direct">Annonce directe</option>
                   <option value="adsense">Google AdSense</option>
                   <option value="hilltopads">HilltopAds</option>
+                  <option value="monetag">Monetag</option>
                   <option value="meta">Meta / Autre régie</option>
                   <option value="other">Partenaire local</option>
                 </select>
@@ -912,8 +983,45 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 onClick={() => setTab('ads')}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F3FF] hover:bg-[#EDE9FE] text-[#5B21B6] px-4 py-2 text-xs font-semibold cursor-pointer"
               >
-                <Megaphone className="w-3.5 h-3.5" /> Gérer les bannières, codes et statistiques HilltopAds
+                <Megaphone className="w-3.5 h-3.5" /> Gérer les bannières, codes et statistiques HilltopAds / Monetag
               </button>
+            </div>
+
+            {/* Monetag */}
+            <div className="rounded-2xl bg-white border border-[#E8E5F2] p-6 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display font-bold text-base text-[#120D1F]">Monetag</h3>
+                  <p className="text-xs text-[#5E5475]">
+                    Configurez votre balise de vérification et votre Zone ID Monetag. Le fichier importé est disponible à <code className="font-mono">/monetag-sw.js</code> sans écraser le Service Worker PWA principal (<code className="font-mono">/sw.js</code>).
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer shrink-0">
+                  <input type="checkbox" checked={monetagEnabled} onChange={(e) => setMonetagEnabled(e.target.checked)} className="w-4 h-4 accent-[#6D28D9]" />
+                  <span>Actif</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={monetagCode}
+                  onChange={(e) => setMonetagCode(e.target.value)}
+                  placeholder='Jeton <meta name="monetag" content="...">'
+                  className="w-full rounded-xl border border-[#D4CDEE] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+                />
+                <input
+                  type="text"
+                  value={monetagZoneId}
+                  onChange={(e) => setMonetagZoneId(e.target.value)}
+                  placeholder="Zone ID Monetag (ex : 12563347)"
+                  className="w-full rounded-xl border border-[#D4CDEE] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+                />
+              </div>
+              <p className="text-[11px] text-[#5E5475] font-mono break-all">
+                {monetagCode.trim()
+                  ? `<meta name="monetag" content="${monetagCode.trim()}" />`
+                  : 'Pour ajouter un code de bannière Monetag, utilisez Publicités → régie Monetag → iframe isolée.'}
+              </p>
             </div>
 
             {/* Autres balises de vérification & métadonnées */}

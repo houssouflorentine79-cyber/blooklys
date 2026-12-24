@@ -147,7 +147,7 @@ export interface Advertisement {
   description?: string;
   sponsorName: string;
   adType: 'banner' | 'link' | 'code';
-  network: 'direct' | 'adsense' | 'meta' | 'hilltopads' | 'other';
+  network: 'direct' | 'adsense' | 'meta' | 'hilltopads' | 'monetag' | 'other';
   imageUrl?: string;
   targetUrl?: string;
   safeEmbedCode?: string;
@@ -176,6 +176,9 @@ export interface IntegrationsConfig {
   metaPixelEnabled: boolean;
   hilltopVerificationCode: string;
   hilltopEnabled: boolean;
+  monetagVerificationCode?: string;
+  monetagZoneId?: string;
+  monetagEnabled?: boolean;
   consentBannerEnabled: boolean;
   customMetaTags: CustomMetaTag[];
   updatedAt?: string;

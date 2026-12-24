@@ -152,7 +152,7 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
         data.sponsorName is string && data.sponsorName.size() >= 1 && data.sponsorName.size() <= 80 &&
         data.adType in ['banner', 'link', 'code'] &&
-        data.network in ['direct', 'adsense', 'meta', 'hilltopads', 'other'] &&
+        data.network in ['direct', 'adsense', 'meta', 'hilltopads', 'monetag', 'other'] &&
         data.placement in ['top_banner', 'mid_banner', 'sidebar', 'footer_banner'] &&
         data.active is bool &&
         data.impressions is number && data.impressions >= 0 &&
@@ -215,6 +215,9 @@ service cloud.firestore {
         data.metaPixelEnabled is bool &&
         data.hilltopVerificationCode is string && data.hilltopVerificationCode.size() <= 200 &&
         data.hilltopEnabled is bool &&
+        (!('monetagVerificationCode' in data) || (data.monetagVerificationCode is string && data.monetagVerificationCode.size() <= 200)) &&
+        (!('monetagZoneId' in data) || (data.monetagZoneId is string && (data.monetagZoneId.size() == 0 || data.monetagZoneId.matches('^[0-9]{1,20}$')))) &&
+        (!('monetagEnabled' in data) || data.monetagEnabled is bool) &&
         data.consentBannerEnabled is bool &&
         data.customMetaTags is list && data.customMetaTags.size() <= 15;
     }

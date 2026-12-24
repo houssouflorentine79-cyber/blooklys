@@ -14,7 +14,7 @@ import {
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { ShieldAlert, Sparkles } from 'lucide-react';
 import { auth, db, googleProvider, testConnection } from './lib/firebase';
-import { DEFAULT_PLATFORM_CONFIG, seedInitialSalons } from './lib/booklyService';
+import { DEFAULT_PLATFORM_CONFIG } from './lib/booklyService';
 import {
   SUPER_ADMIN_EMAIL,
   type Advertisement,
@@ -315,13 +315,6 @@ function BooklyApp() {
     await refreshUserBookings();
   };
 
-  const handleSeedFromHome = async () => {
-    if (!user || !isAdmin) return;
-    await seedInitialSalons(user.uid);
-    showToast('3 salons de départ créés avec succès !');
-    await handleRefreshAll();
-  };
-
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#0B0714] flex flex-col items-center justify-center gap-4">
@@ -444,7 +437,6 @@ function BooklyApp() {
             platformConfig={platformConfig}
             isAdmin={isAdmin}
             onNavigate={navigate}
-            onSeedSample={handleSeedFromHome}
           />
         )}
         {view.page === 'discover' && (

@@ -11,6 +11,9 @@ export const DEFAULT_INTEGRATIONS_CONFIG: IntegrationsConfig = {
   metaPixelEnabled: false,
   hilltopVerificationCode: '',
   hilltopEnabled: false,
+  monetagVerificationCode: '',
+  monetagZoneId: '',
+  monetagEnabled: false,
   consentBannerEnabled: true,
   customMetaTags: [],
 };
@@ -69,6 +72,17 @@ export const IntegrationsHeadManager: React.FC<IntegrationsHeadManagerProps> = (
       });
     }
 
+    if (
+      config.monetagEnabled &&
+      config.monetagVerificationCode &&
+      isSafeMetaContent(config.monetagVerificationCode)
+    ) {
+      tagsToMount.push({
+        name: 'monetag',
+        content: config.monetagVerificationCode.trim(),
+      });
+    }
+
     if (Array.isArray(config.customMetaTags)) {
       config.customMetaTags.slice(0, 15).forEach((tag) => {
         if (tag && isSafeMetaName(tag.name) && isSafeMetaContent(tag.content)) {
@@ -89,6 +103,8 @@ export const IntegrationsHeadManager: React.FC<IntegrationsHeadManagerProps> = (
     config.gscVerificationCode,
     config.hilltopEnabled,
     config.hilltopVerificationCode,
+    config.monetagEnabled,
+    config.monetagVerificationCode,
     config.customMetaTags,
   ]);
 

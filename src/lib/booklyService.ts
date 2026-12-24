@@ -260,7 +260,33 @@ export function exportCsv(filename: string, rows: Array<Record<string, unknown>>
   URL.revokeObjectURL(url);
 }
 
-// Explicit one-click catalog initialization triggered ONLY by Super Admin from dashboard
+export const TEST_SALON_IDS = ['salon-elegance', 'studio-lumiere', 'atelier-barber'] as const;
+
+export async function deleteSalonAndSubcollections(salonId: string): Promise<void> {
+  const subcols = ['services', 'staff', 'posts', 'reviews'] as const;
+  for (const sub of subcols) {
+    const snap = await getDocs(collection(db, 'salons', salonId, sub));
+    for (const d of snap.docs) {
+      await deleteDoc(doc(db, 'salons', salonId, sub, d.id)).catch(() => {});
+    }
+  }
+  await deleteDoc(doc(db, 'salons', salonId));
+}
+
+export async function deleteTestSalons(): Promise<number> {
+  let deleted = 0;
+  for (const id of TEST_SALON_IDS) {
+    try {
+      await deleteSalonAndSubcollections(id);
+      deleted += 1;
+    } catch {
+      // Skip if already deleted
+    }
+  }
+  return deleted;
+}
+
+// Legacy helper kept inert from UI so test salons are not re-created automatically
 export async function seedInitialSalons(adminUid: string): Promise<void> {
   const now = new Date().toISOString();
 
