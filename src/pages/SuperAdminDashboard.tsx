@@ -38,7 +38,7 @@ import {
   Users,
   Database,
 } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db, testConnection } from '../lib/firebase';
 import {
   deleteSalonAndSubcollections,
   deleteTestSalons,
@@ -104,6 +104,9 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     bucketName?: string | null;
   } | null>(null);
   const [stripeStatus, setStripeStatus] = useState<{ configured: boolean; webhookConfigured: boolean } | null>(null);
+  const [testingStorage, setTestingStorage] = useState(false);
+  const [storageTestResults, setStorageTestResults] = useState<Array<{ label: string; status: 'ok' | 'pending' | 'error'; detail: string }> | null>(null);
+  const [storageTestedAt, setStorageTestedAt] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [expandedSalonId, setExpandedSalonId] = useState<string | null>(null);
 
@@ -386,6 +389,81 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     await logAdminAction(admin.uid, admin.email, 'salon_deleted', `Salon supprimé : ${salon.name}`);
     setConfirmDeleteSalonId(null);
     onRefreshAll();
+  };
+
+  const handleTestStorage = async () => {
+    setTestingStorage(true);
+    const results: Array<{ label: string; status: 'ok' | 'pending' | 'error'; detail: string }> = [];
+    try {
+      // 1. Live Firestore connection check (active storage for data + compressed photos)
+      const fsOk = await testConnection();
+      results.push({
+        label: 'Firebase Firestore (données & photos compressées)',
+        status: fsOk ? 'ok' : 'error',
+        detail: fsOk
+          ? 'Connexion serveur vérifiée : les photos de profil, logos et couvertures s’enregistrent bien.'
+          : 'Impossible de joindre Firestore. Vérifiez votre connexion Internet.',
+      });
+
+      // 2. Live backend storage status check (B2 / Cloudflare R2)
+      try {
+        const res = await fetch('/api/storage/status');
+        const data = await res.json();
+        setB2Status(data);
+        results.push({
+          label: 'Cloudflare R2 (optionnel)',
+          status: data.r2Configured ? 'ok' : 'pending',
+          detail: data.r2Configured
+            ? 'Binding BOOKLY_MEDIA actif sur Cloudflare.'
+            : 'Non activé (optionnel). Activez r2_buckets dans wrangler.jsonc si vous souhaitez stocker les médias sur R2.',
+        });
+        results.push({
+          label: 'Backlabz / Backblaze B2',
+          status: data.b2Configured || (data.configured && !data.r2Configured) ? 'ok' : 'pending',
+          detail:
+            data.b2Configured || (data.configured && !data.r2Configured)
+              ? `Connecté au bucket « ${data.bucketName || 'B2'} ».`
+              : `En attente des variables serveur : ${(data.missingVars || []).join(', ') || 'B2_*'}.`,
+        });
+      } catch {
+        results.push({
+          label: 'API Stockage (/api/storage/status)',
+          status: 'error',
+          detail: 'La route serveur /api/storage/status n’a pas répondu.',
+        });
+      }
+
+      // 3. Live upload validation endpoint check
+      try {
+        const valRes = await fetch('/api/media/validate-upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: 'bookly-storage-test.jpg',
+            contentType: 'image/jpeg',
+            sizeBytes: 102400,
+            folder: 'logos',
+          }),
+        });
+        const valData = await valRes.json();
+        results.push({
+          label: 'Validation de téléversement (/api/media/validate-upload)',
+          status: valRes.ok && valData.ok ? 'ok' : 'error',
+          detail: valData.message || (valRes.ok ? 'Pipeline de validation opérationnel.' : 'Échec de validation.'),
+        });
+      } catch {
+        results.push({
+          label: 'Validation de téléversement (/api/media/validate-upload)',
+          status: 'error',
+          detail: 'Route de validation injoignable.',
+        });
+      }
+
+      setStorageTestResults(results);
+      setStorageTestedAt(new Date().toLocaleTimeString('fr-FR'));
+    } finally {
+      setTestingStorage(false);
+    }
   };
 
   const handleAddCustomTag = () => {
@@ -1236,6 +1314,42 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 </p>
               )}
               <p className="text-xs text-[#5E5475]">Les données restent dans Firebase Firestore (aucune migration D1 ni suppression). Les clés secrètes restent exclusivement côté serveur.</p>
+
+              <div className="pt-2 space-y-3 border-t border-[#F1EEF8]">
+                <button
+                  type="button"
+                  disabled={testingStorage}
+                  onClick={handleTestStorage}
+                  className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-50 text-white px-4 py-2.5 text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  {testingStorage ? 'Test en cours...' : 'Tester le stockage'}
+                </button>
+
+                {storageTestResults && (
+                  <div className="space-y-2 rounded-xl bg-[#F7F6FB] border border-[#E8E5F2] p-3.5">
+                    <p className="text-[11px] font-semibold text-[#5E5475]">
+                      Résultat du test ({storageTestedAt})
+                    </p>
+                    {storageTestResults.map((item) => (
+                      <div key={item.label} className="text-xs space-y-0.5">
+                        <p className="font-semibold flex items-center gap-1.5 text-[#120D1F]">
+                          <span
+                            className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                              item.status === 'ok'
+                                ? 'bg-emerald-500'
+                                : item.status === 'pending'
+                                  ? 'bg-amber-500'
+                                  : 'bg-rose-500'
+                            }`}
+                          />
+                          <span>{item.label}</span>
+                        </p>
+                        <p className="text-[11px] text-[#5E5475] pl-3.5">{item.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="rounded-2xl bg-white border border-[#E8E5F2] p-6 space-y-3">

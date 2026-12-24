@@ -29,7 +29,7 @@ import {
 import { PublicFooter, PublicHeader } from './components/PublicHeaderFooter';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { BooklyLogo } from './components/BooklyLogo';
-import { HilltopBanner } from './components/HilltopBanner';
+import { PartnerAdBanner } from './components/HilltopBanner';
 import {
   DEFAULT_INTEGRATIONS_CONFIG,
   IntegrationsHeadManager,
@@ -429,6 +429,8 @@ function BooklyApp() {
         </div>
       )}
 
+      <PartnerAdBanner position="top" />
+
       <main className="flex-1">
         {view.page === 'home' && (
           <HomePage
@@ -474,7 +476,7 @@ function BooklyApp() {
         {view.page === 'contact' && <ContactPage />}
       </main>
 
-      <HilltopBanner />
+      <PartnerAdBanner position="bottom" />
       <PublicFooter onNavigate={navigate} />
       <IntegrationsHeadManager config={integrationsConfig} isPublicRoute />
       <OfflineIndicator />
