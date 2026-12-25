@@ -50,6 +50,8 @@ import {
 import { AdSlot } from '../components/AdSlot';
 import { TicketModal } from '../components/TicketModal';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
+import { useBooklyCall } from '../components/BooklyCallManager';
+import { isPresenceOnline } from '../lib/booklyCallService';
 
 interface SalonProfilePageProps {
   salon: Salon;
@@ -73,6 +75,11 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
   onBookingCreated,
 }) => {
   const isOnline = useOnlineStatus();
+  const callCtx = useBooklyCall();
+  const ownerPresence = callCtx?.presenceMap[salon.ownerId];
+  const ownerOnline = isPresenceOnline(ownerPresence);
+  const ownerBusy = ownerPresence?.status === 'busy';
+  const isOwnSalon = Boolean(user && user.uid === salon.ownerId);
   const [tab, setTab] = useState<ProfileTab>('about');
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
@@ -385,15 +392,51 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
 
             {/* Right CTA & Share Bar */}
             <div className="flex flex-col sm:items-end gap-3 shrink-0">
-              <button
-                type="button"
-                disabled={salon.status === 'suspended'}
-                onClick={() => openBooking()}
-                className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-slate-400 text-white font-semibold px-6 py-3.5 text-sm transition-colors shadow-lg shadow-[#7C3AED]/20 cursor-pointer whitespace-nowrap"
-              >
-                <Calendar className="w-4 h-4" />
-                <span>Réserver un rendez-vous</span>
-              </button>
+              <div className="flex flex-wrap sm:justify-end items-center gap-2">
+                <button
+                  type="button"
+                  disabled={salon.status === 'suspended'}
+                  onClick={() => openBooking()}
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-slate-400 text-white font-semibold px-6 py-3.5 text-sm transition-colors shadow-lg shadow-[#7C3AED]/20 cursor-pointer whitespace-nowrap"
+                >
+                  <Calendar className="w-4 h-4" />
+                  <span>Réserver un rendez-vous</span>
+                </button>
+                {!isOwnSalon && salon.ownerId && (
+                  <button
+                    type="button"
+                    disabled={Boolean(callCtx?.activeCall) || salon.status === 'suspended'}
+                    onClick={() => {
+                      if (!user) {
+                        onRequireSignIn();
+                        return;
+                      }
+                      callCtx?.startCall({
+                        calleeId: salon.ownerId,
+                        calleeName: salon.name,
+                        salonId: salon.id,
+                        salonName: salon.name,
+                      });
+                    }}
+                    title={
+                      ownerBusy
+                        ? 'Salon actuellement en ligne'
+                        : ownerOnline
+                          ? 'Salon en ligne — appel WebRTC gratuit par Internet'
+                          : 'Appel Internet Bookly Call (0 GSM)'
+                    }
+                    className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white font-semibold px-4 py-3.5 text-sm transition-colors shadow-lg shadow-emerald-600/20 cursor-pointer whitespace-nowrap"
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        ownerBusy ? 'bg-amber-300' : ownerOnline ? 'bg-white animate-pulse' : 'bg-white/50'
+                      }`}
+                    />
+                    <Phone className="w-4 h-4" />
+                    <span>Appeler</span>
+                  </button>
+                )}
+              </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 {onToggleFavorite && (

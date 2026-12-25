@@ -400,3 +400,201 @@ export function checkRateLimit(key: string, maxRequests: number, windowMs: numbe
   }
   return { allowed: true, retryAfterSec: 0 };
 }
+
+export function computeCallDurationSec(connectedAtMs: number | null | undefined, nowMs = Date.now()): number {
+  if (!connectedAtMs || !Number.isFinite(connectedAtMs) || connectedAtMs <= 0) return 0;
+  return Math.max(0, Math.min(14400, Math.floor((nowMs - connectedAtMs) / 1000)));
+}
+
+export function redactCallLogData(input: Record<string, unknown>): Record<string, unknown> {
+  const blockedKeys = new Set([
+    'sdpOffer',
+    'sdpAnswer',
+    'sdp',
+    'callerToken',
+    'calleeToken',
+    'token',
+    'authorization',
+    'credential',
+    'password',
+    'email',
+    'phone',
+    'deviceToken',
+  ]);
+  const safe: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (blockedKeys.has(k) || blockedKeys.has(k.toLowerCase())) {
+      safe[k] = '[REDACTED]';
+    } else if (typeof v === 'string') {
+      safe[k] = v.slice(0, 160);
+    } else if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
+      safe[k] = v;
+    }
+  }
+  return safe;
+}
+
+function pemToArrayBuffer(pem: string): ArrayBuffer {
+  const cleaned = pem
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  const binary = atob(cleaned);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+export interface FcmPushResult {
+  ok: boolean;
+  status: 'sent' | 'fcm_not_configured' | 'invalid_input' | 'fcm_error';
+  sentCount: number;
+  failedCount: number;
+  error?: string;
+}
+
+// Pure Web Crypto FCM HTTP v1 sender (works on Cloudflare Workers & Node 22+, zero firebase-admin)
+export async function sendFcmCallPush(params: {
+  serviceAccountJson?: string;
+  deviceTokens: string[];
+  data: Record<string, string>;
+}): Promise<FcmPushResult> {
+  const rawSa = params.serviceAccountJson?.trim();
+  if (!rawSa) {
+    return {
+      ok: false,
+      status: 'fcm_not_configured',
+      sentCount: 0,
+      failedCount: 0,
+      error: 'FCM_SERVICE_ACCOUNT_JSON non configuré côté serveur (aucun push envoyé).',
+    };
+  }
+  const cleanTokens = params.deviceTokens
+    .map((t) => String(t || '').trim())
+    .filter((t) => t.length >= 20 && t.length <= 4096)
+    .slice(0, 5);
+  if (cleanTokens.length === 0) {
+    return {
+      ok: false,
+      status: 'invalid_input',
+      sentCount: 0,
+      failedCount: 0,
+      error: 'Aucun jeton d’appareil Android valide fourni.',
+    };
+  }
+
+  let sa: { client_email?: string; private_key?: string; project_id?: string };
+  try {
+    sa = JSON.parse(rawSa);
+  } catch {
+    return {
+      ok: false,
+      status: 'fcm_error',
+      sentCount: 0,
+      failedCount: cleanTokens.length,
+      error: 'FCM_SERVICE_ACCOUNT_JSON invalide.',
+    };
+  }
+  if (!sa.client_email || !sa.private_key || !sa.project_id) {
+    return {
+      ok: false,
+      status: 'fcm_error',
+      sentCount: 0,
+      failedCount: cleanTokens.length,
+      error: 'Champs client_email, private_key ou project_id manquants dans FCM_SERVICE_ACCOUNT_JSON.',
+    };
+  }
+
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const enc = new TextEncoder();
+    const headerB64 = uint8ArrayToBase64Url(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+    const claimB64 = uint8ArrayToBase64Url(
+      enc.encode(
+        JSON.stringify({
+          iss: sa.client_email,
+          scope: 'https://www.googleapis.com/auth/firebase.messaging',
+          aud: 'https://oauth2.googleapis.com/token',
+          iat: nowSec,
+          exp: nowSec + 300,
+        }),
+      ),
+    );
+    const key = await crypto.subtle.importKey(
+      'pkcs8',
+      pemToArrayBuffer(sa.private_key),
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const sigBuf = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, toArrayBuffer(enc.encode(`${headerB64}.${claimB64}`)));
+    const assertion = `${headerB64}.${claimB64}.${uint8ArrayToBase64Url(new Uint8Array(sigBuf))}`;
+
+    const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${encodeURIComponent(assertion)}`,
+    });
+    if (!tokenResp.ok) {
+      return {
+        ok: false,
+        status: 'fcm_error',
+        sentCount: 0,
+        failedCount: cleanTokens.length,
+        error: `Échec OAuth2 Google pour FCM (HTTP ${tokenResp.status}).`,
+      };
+    }
+    const tokenJson = (await tokenResp.json()) as { access_token?: string };
+    if (!tokenJson.access_token) {
+      return {
+        ok: false,
+        status: 'fcm_error',
+        sentCount: 0,
+        failedCount: cleanTokens.length,
+        error: 'Jeton OAuth2 FCM vide.',
+      };
+    }
+
+    let sentCount = 0;
+    let failedCount = 0;
+    const fcmUrl = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
+    for (const token of cleanTokens) {
+      const resp = await fetch(fcmUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokenJson.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: {
+            token,
+            data: params.data,
+            android: {
+              priority: 'high',
+              ttl: '45s',
+            },
+          },
+        }),
+      });
+      if (resp.ok) sentCount++;
+      else failedCount++;
+    }
+
+    return {
+      ok: sentCount > 0,
+      status: sentCount > 0 ? 'sent' : 'fcm_error',
+      sentCount,
+      failedCount,
+      ...(sentCount === 0 ? { error: 'Aucun appareil n’a accepté la notification FCM.' } : {}),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'fcm_error',
+      sentCount: 0,
+      failedCount: cleanTokens.length,
+      error: err instanceof Error ? err.message : 'Erreur d’envoi FCM.',
+    };
+  }
+}
+

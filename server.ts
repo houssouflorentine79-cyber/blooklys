@@ -9,6 +9,7 @@ import { GoogleGenAI } from '@google/genai';
 import {
   buildIceConfig,
   checkRateLimit,
+  sendFcmCallPush,
   signEphemeralCallToken,
   verifyFirebaseIdToken,
 } from './worker/firebaseJwt.ts';
@@ -797,6 +798,8 @@ app.get('/api/calls/status', (_req, res) => {
       process.env.TURN_USERNAME?.trim() &&
       process.env.TURN_CREDENTIAL?.trim(),
   );
+  const hasFcmV1 = Boolean(process.env.FCM_SERVICE_ACCOUNT_JSON?.trim());
+  const hasLegacyFcm = Boolean(process.env.FCM_SERVER_KEY?.trim());
   res.json({
     ok: true,
     service: 'bookly-call',
@@ -805,6 +808,7 @@ app.get('/api/calls/status', (_req, res) => {
     signalingEngine: 'firestore_realtime_fallback',
     durableObjectsReady: false,
     ephemeralTokenReady: true,
+    iceRestartSupported: true,
     stunReady: true,
     turnConfigured: hasCfTurn || hasCoturnRest || hasLegacyTurn,
     turnProvider: hasCfTurn
@@ -814,7 +818,8 @@ app.get('/api/calls/status', (_req, res) => {
         : hasLegacyTurn
           ? 'static_env'
           : 'none',
-    fcmConfigured: Boolean(process.env.FCM_SERVER_KEY?.trim()),
+    fcmConfigured: hasFcmV1 || hasLegacyFcm,
+    fcmMode: hasFcmV1 ? 'http_v1' : hasLegacyFcm ? 'legacy_key_only' : 'none',
     closedAppRingingReady: false,
     closedAppNote:
       'En mode prévisualisation Node, la signalisation passe par Firestore sécurisé. En production Cloudflare, activez le Durable Object BooklyCallRoom.',
@@ -918,12 +923,187 @@ app.post('/api/calls/session', async (req, res) => {
   });
 });
 
+app.post('/api/calls/join', async (req, res) => {
+  const authHeader = String(req.headers.authorization || '');
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!bearer) {
+    res.status(401).json({ ok: false, error: 'Authentification Firebase obligatoire.' });
+    return;
+  }
+  let identity;
+  try {
+    identity = await verifyFirebaseIdToken(bearer, process.env.FIREBASE_PROJECT_ID || 'jittery-gauge-jdrm3');
+  } catch (err) {
+    res.status(401).json({ ok: false, error: err instanceof Error ? err.message : 'Identité non vérifiée.' });
+    return;
+  }
+
+  const limitRes = checkRateLimit(`call_join:${identity.uid}`, 24, 60 * 1000);
+  if (!limitRes.allowed) {
+    res.status(429).json({ ok: false, error: `Trop de tentatives. Réessayez dans ${limitRes.retryAfterSec} s.` });
+    return;
+  }
+
+  const callId = String(req.body?.callId || '').trim();
+  const peerId = String(req.body?.peerId || '').trim();
+  const salonId = String(req.body?.salonId || '').trim().slice(0, 128);
+  const role = req.body?.role === 'caller' ? 'caller' : 'callee';
+
+  if (!/^[a-zA-Z0-9_-]{6,128}$/.test(callId) || !/^[a-zA-Z0-9_-]{3,128}$/.test(peerId) || peerId === identity.uid) {
+    res.status(400).json({ ok: false, error: 'Paramètres d’appel invalides.' });
+    return;
+  }
+
+  const token = await signEphemeralCallToken(
+    { callId, uid: identity.uid, peerUid: peerId, role, salonId: salonId || undefined, roomType: 'p2p_1to1' },
+    DEV_CALL_SIGNING_SECRET,
+    900,
+  );
+  const iceConfig = await buildIceConfig({
+    TURN_SERVER_URL: process.env.TURN_SERVER_URL,
+    TURN_STATIC_SECRET: process.env.TURN_STATIC_SECRET,
+    TURN_USERNAME: process.env.TURN_USERNAME,
+    TURN_CREDENTIAL: process.env.TURN_CREDENTIAL,
+    CLOUDFLARE_TURN_KEY_ID: process.env.CLOUDFLARE_TURN_KEY_ID,
+    CLOUDFLARE_TURN_API_TOKEN: process.env.CLOUDFLARE_TURN_API_TOKEN,
+  });
+
+  res.json({
+    ok: true,
+    callId,
+    signalingMode: 'firestore_fallback',
+    wsUrl: null,
+    token: token.token,
+    expiresAt: token.expiresAt,
+    iceConfig,
+  });
+});
+
+app.post('/api/calls/push-notify', async (req, res) => {
+  const authHeader = String(req.headers.authorization || '');
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!bearer) {
+    res.status(401).json({ ok: false, error: 'Authentification Firebase requise.' });
+    return;
+  }
+  let identity;
+  try {
+    identity = await verifyFirebaseIdToken(bearer, process.env.FIREBASE_PROJECT_ID || 'jittery-gauge-jdrm3');
+  } catch (err) {
+    res.status(401).json({ ok: false, error: err instanceof Error ? err.message : 'Identité non vérifiée.' });
+    return;
+  }
+  const limitRes = checkRateLimit(`call_push:${identity.uid}`, 12, 60 * 1000);
+  if (!limitRes.allowed) {
+    res.status(429).json({ ok: false, error: `Trop de notifications envoyées. Patientez ${limitRes.retryAfterSec} s.` });
+    return;
+  }
+  const callId = String(req.body?.callId || '').trim();
+  const callerName = String(req.body?.callerName || identity.name || 'Appelant Bookly').slice(0, 100);
+  const salonName = String(req.body?.salonName || '').slice(0, 100);
+  const tokens = Array.isArray(req.body?.deviceTokens)
+    ? req.body.deviceTokens.map((x: unknown) => String(x || ''))
+    : [];
+  if (!/^[a-zA-Z0-9_-]{6,128}$/.test(callId)) {
+    res.status(400).json({ ok: false, error: 'Identifiant d’appel invalide.' });
+    return;
+  }
+  const pushResult = await sendFcmCallPush({
+    serviceAccountJson: process.env.FCM_SERVICE_ACCOUNT_JSON,
+    deviceTokens: tokens,
+    data: {
+      type: 'bookly_incoming_call',
+      callId,
+      callerUid: identity.uid,
+      callerName,
+      salonName,
+      transport: 'webrtc_p2p',
+      createdAt: new Date().toISOString(),
+    },
+  });
+  res.status(pushResult.status === 'fcm_not_configured' ? 503 : pushResult.ok ? 200 : 400).json(pushResult);
+});
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
+    const enableHmr = process.env.ENABLE_HMR === 'true';
+    if (!enableHmr) {
+      app.get('/@vite/client', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(`
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if (typeof document !== 'undefined') {
+  document.querySelectorAll('style[data-vite-dev-id]').forEach((el) => {
+    sheetsMap.set(el.getAttribute('data-vite-dev-id'), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute('data-vite-dev-id'), el);
+  });
+}
+export function updateStyle(id, content) {
+  if (typeof document === 'undefined' || linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  if (typeof document === 'undefined') return;
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id="' + CSS.escape(id) + '"]').forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + hash;
+}
+export function createHotContext() {
+  const noop = () => {};
+  return {
+    data: {},
+    accept: noop,
+    acceptExports: noop,
+    dispose: noop,
+    prune: noop,
+    invalidate: noop,
+    on: noop,
+    off: noop,
+    send: noop,
+    decline: noop,
+  };
+}
+export class ErrorOverlay extends HTMLElement {
+  constructor() { super(); }
+  close() {}
+}
+`);
+      });
+    }
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: enableHmr ? undefined : false,
+        ws: enableHmr ? undefined : false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

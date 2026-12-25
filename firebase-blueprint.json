@@ -378,6 +378,19 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["blockerUid", "blockedUid", "createdAt"]
+    },
+    "DeviceToken": {
+      "title": "DeviceToken",
+      "description": "Owner-isolated FCM/APNs device push registration token for native VoIP wake-up",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "token": { "type": "string", "maxLength": 4096 },
+        "platform": { "type": "string", "enum": ["android", "ios", "web"] },
+        "deviceLabel": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "token", "platform", "updatedAt"]
     }
   },
   "firestore": {
@@ -402,6 +415,7 @@
     "/auditLogs/{logId}": { "schema": { "$ref": "AuditLog" }, "description": "Platform audit logs for Super Admin" },
     "/callSessions/{callId}": { "schema": { "$ref": "CallSession" }, "description": "Active and historical WebRTC call signaling sessions" },
     "/callPresence/{userId}": { "schema": { "$ref": "CallPresence" }, "description": "Non-PII online availability status for Bookly Call" },
-    "/callBlocks/{blockId}": { "schema": { "$ref": "CallBlock" }, "description": "Per-user call block list" }
+    "/callBlocks/{blockId}": { "schema": { "$ref": "CallBlock" }, "description": "Per-user call block list" },
+    "/deviceTokens/{tokenId}": { "schema": { "$ref": "DeviceToken" }, "description": "Owner-isolated push notification device tokens for native incoming call wake-up" }
   }
 }

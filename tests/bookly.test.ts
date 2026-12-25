@@ -12,6 +12,9 @@ import worker from '../worker/index.ts';
 import {
   buildIceConfig,
   checkRateLimit,
+  computeCallDurationSec,
+  redactCallLogData,
+  sendFcmCallPush,
   signEphemeralCallToken,
   verifyEphemeralCallToken,
   verifyFirebaseIdToken,
@@ -21,6 +24,7 @@ import {
   formatCallDuration,
   isPresenceOnline,
 } from '../src/lib/booklyCallService.ts';
+import { parseIncomingCallActionFromUrl } from '../src/lib/nativePushBridge.ts';
 import type { Booking, Salon, ServiceItem, StaffMember } from '../src/types/bookly.ts';
 
 function makeSalon(overrides: Partial<Salon> = {}): Salon {
@@ -495,5 +499,74 @@ test('Bookly Call client helpers format durations, detect stale presence, and sa
   const blkId = buildBlockDocId('uid/1', 'uid 2');
   assert.equal(blkId, 'blk_uid_1_uid_2');
   assert.match(blkId, /^[a-zA-Z0-9_-]+$/);
+});
+
+test('worker /api/calls/join and /api/calls/push-notify require Firebase Bearer auth and /status reports iceRestartSupported', async () => {
+  const statusResp = await worker.fetch(new Request('https://bookly.test/api/calls/status'), dummyEnv);
+  const status = (await statusResp.json()) as { iceRestartSupported: boolean; fcmMode: string };
+  assert.equal(status.iceRestartSupported, true);
+  assert.equal(status.fcmMode, 'none');
+
+  const joinNoAuth = await worker.fetch(
+    new Request('https://bookly.test/api/calls/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callId: 'call_123456', peerId: 'peer_1', role: 'callee' }),
+    }),
+    dummyEnv,
+  );
+  assert.equal(joinNoAuth.status, 401);
+
+  const pushNoAuth = await worker.fetch(
+    new Request('https://bookly.test/api/calls/push-notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callId: 'call_123456', deviceTokens: [] }),
+    }),
+    dummyEnv,
+  );
+  assert.equal(pushNoAuth.status, 401);
+});
+
+test('sendFcmCallPush fails honestly when unconfigured, computeCallDurationSec and redactCallLogData behave safely', async () => {
+  const fcmRes = await sendFcmCallPush({
+    serviceAccountJson: '',
+    deviceTokens: ['fake_token_longer_than_20_chars'],
+    data: { type: 'bookly_incoming_call', callId: 'call_1' },
+  });
+  assert.equal(fcmRes.ok, false);
+  assert.equal(fcmRes.status, 'fcm_not_configured');
+
+  assert.equal(computeCallDurationSec(null), 0);
+  assert.equal(computeCallDurationSec(1000, 16500), 15);
+  assert.equal(computeCallDurationSec(5000, 1000), 0);
+
+  const redacted = redactCallLogData({
+    callId: 'call_1',
+    status: 'active',
+    sdpOffer: 'v=0 secret sdp',
+    callerToken: 'eyJhbGciOi',
+    deviceToken: 'fcm_xyz',
+    email: 'user@example.com',
+  });
+  assert.equal(redacted.callId, 'call_1');
+  assert.equal(redacted.sdpOffer, '[REDACTED]');
+  assert.equal(redacted.callerToken, '[REDACTED]');
+  assert.equal(redacted.deviceToken, '[REDACTED]');
+  assert.equal(redacted.email, '[REDACTED]');
+});
+
+test('parseIncomingCallActionFromUrl parses valid native Android intents and ignores invalid values', () => {
+  assert.deepEqual(parseIncomingCallActionFromUrl('?booklyCallAction=accept&callId=call_abc123'), {
+    action: 'accept',
+    callId: 'call_abc123',
+  });
+  assert.deepEqual(parseIncomingCallActionFromUrl('?booklyCallAction=reject&callId=call_xyz789'), {
+    action: 'reject',
+    callId: 'call_xyz789',
+  });
+  assert.equal(parseIncomingCallActionFromUrl('?booklyCallAction=invalid&callId=call_abc123'), null);
+  assert.equal(parseIncomingCallActionFromUrl('?booklyCallAction=accept&callId=bad!id'), null);
+  assert.equal(parseIncomingCallActionFromUrl(''), null);
 });
 

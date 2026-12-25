@@ -1,0 +1,13 @@
+{
+  "appId": "com.bookly.app",
+  "appName": "Bookly",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    }
+  }
+}

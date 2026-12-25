@@ -4,6 +4,7 @@ import {
   Ban,
   CheckCircle2,
   Flag,
+  Mic,
   Phone,
   PhoneIncoming,
   PhoneMissed,
@@ -16,6 +17,7 @@ import {
   blockUserForCalls,
   fetchCallReadiness,
   formatCallDuration,
+  getMicrophonePermissionState,
   isPresenceOnline,
   reportCallAbuse,
   unblockUserForCalls,
@@ -59,12 +61,16 @@ export const BooklyCallPanel: React.FC<BooklyCallPanelProps> = ({
 }) => {
   const callCtx = useBooklyCall();
   const [readiness, setReadiness] = useState<BooklyCallStatusResponse | null>(null);
+  const [micPerm, setMicPerm] = useState<'granted' | 'denied' | 'prompt' | 'unknown'>('unknown');
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
     fetchCallReadiness().then((data) => {
       if (mounted) setReadiness(data);
+    });
+    getMicrophonePermissionState().then((state) => {
+      if (mounted) setMicPerm(state);
     });
     return () => {
       mounted = false;
@@ -98,7 +104,7 @@ export const BooklyCallPanel: React.FC<BooklyCallPanelProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
           {[
             { label: 'STUN public (P2P)', ok: readiness?.stunReady !== false },
             { label: 'Durable Objects (CF)', ok: Boolean(readiness?.durableObjectsReady) },
@@ -106,7 +112,14 @@ export const BooklyCallPanel: React.FC<BooklyCallPanelProps> = ({
               label: `TURN (${readiness?.turnProvider || 'non config.'})`,
               ok: Boolean(readiness?.turnConfigured),
             },
-            { label: 'Push APK fermé (FCM)', ok: Boolean(readiness?.closedAppRingingReady) },
+            {
+              label: `FCM (${readiness?.fcmMode || 'non config.'})`,
+              ok: Boolean(readiness?.fcmConfigured),
+            },
+            {
+              label: micPerm === 'granted' ? 'Micro autorisé' : micPerm === 'denied' ? 'Micro refusé' : 'Micro (à autoriser)',
+              ok: micPerm === 'granted',
+            },
           ].map((item) => (
             <div key={item.label} className="rounded-xl bg-white/5 border border-white/10 px-3 py-2">
               <div className="flex items-center gap-1.5">
@@ -123,6 +136,15 @@ export const BooklyCallPanel: React.FC<BooklyCallPanelProps> = ({
             </div>
           ))}
         </div>
+
+        {micPerm === 'denied' && (
+          <p className="text-[11px] text-rose-200 bg-rose-500/15 border border-rose-400/30 rounded-xl px-3 py-2 flex items-center gap-2">
+            <Mic className="w-4 h-4 text-rose-300 shrink-0" />
+            <span>
+              Le microphone est bloqué par votre navigateur ou votre téléphone. Réactivez-le dans les paramètres du site pour passer ou recevoir des appels Bookly Call.
+            </span>
+          </p>
+        )}
 
         {!readiness?.turnConfigured && (
           <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-400/20 rounded-xl px-3 py-2 leading-relaxed">

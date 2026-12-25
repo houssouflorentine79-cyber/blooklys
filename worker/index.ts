@@ -5,6 +5,7 @@ import { BooklyCallRoom } from './callDurableObject';
 import {
   buildIceConfig,
   checkRateLimit,
+  sendFcmCallPush,
   signEphemeralCallToken,
   verifyFirebaseIdToken,
 } from './firebaseJwt';
@@ -52,6 +53,7 @@ export interface Env {
   CALL_SIGNING_SECRET?: string;
   FIREBASE_PROJECT_ID?: string;
   FCM_SERVER_KEY?: string;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
   APNS_VOIP_KEY_ID?: string;
   APNS_VOIP_TEAM_ID?: string;
 }
@@ -642,7 +644,9 @@ export default {
         env.TURN_SERVER_URL?.trim() && env.TURN_USERNAME?.trim() && env.TURN_CREDENTIAL?.trim(),
       );
       const turnConfigured = hasCfTurn || hasCoturnRest || hasLegacyTurn;
-      const fcmConfigured = Boolean(env.FCM_SERVER_KEY?.trim());
+      const hasFcmV1 = Boolean(env.FCM_SERVICE_ACCOUNT_JSON?.trim());
+      const hasLegacyFcm = Boolean(env.FCM_SERVER_KEY?.trim());
+      const fcmConfigured = hasFcmV1 || hasLegacyFcm;
       return jsonResponse({
         ok: true,
         service: 'bookly-call',
@@ -651,13 +655,15 @@ export default {
         signalingEngine: hasDurableObjects ? 'cloudflare_durable_objects' : 'firestore_realtime_fallback',
         durableObjectsReady: hasDurableObjects,
         ephemeralTokenReady: hasSigningSecret,
+        iceRestartSupported: true,
         stunReady: true,
         turnConfigured,
         turnProvider: hasCfTurn ? 'cloudflare_turn' : hasCoturnRest ? 'coturn_rest' : hasLegacyTurn ? 'static_env' : 'none',
         fcmConfigured,
+        fcmMode: hasFcmV1 ? 'http_v1' : hasLegacyFcm ? 'legacy_key_only' : 'none',
         closedAppRingingReady: false,
         closedAppNote:
-          'Une notification push FCM ne constitue pas un appel. L’empaquetage Android natif (Telecom / ConnectionService) et un test sur téléphone réel sont requis.',
+          'Une notification push FCM ne constitue pas un appel. L’intégration Android native (Telecom / ConnectionService) et un test sur téléphone réel sont requis.',
       });
     }
 
@@ -745,18 +751,6 @@ export default {
         signingSecret,
         900,
       );
-      const calleeToken = await signEphemeralCallToken(
-        {
-          callId,
-          uid: calleeId,
-          peerUid: identity.uid,
-          role: 'callee',
-          salonId: salonId || undefined,
-          roomType: 'p2p_1to1',
-        },
-        signingSecret,
-        900,
-      );
 
       const wsScheme = url.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsBase = `${wsScheme}//${url.host}/api/calls/ws?callId=${encodeURIComponent(callId)}`;
@@ -770,10 +764,131 @@ export default {
         signalingMode: 'cloudflare_durable_objects',
         wsUrl: `${wsBase}&token=${encodeURIComponent(callerToken.token)}`,
         callerToken: callerToken.token,
-        calleeToken: calleeToken.token,
         expiresAt: callerToken.expiresAt,
         iceConfig,
       });
+    }
+
+    // Authenticated callee/participant join route: issues fresh ephemeral DO WebSocket token
+    if (pathname === '/api/calls/join' && method === 'POST') {
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearer) {
+        return jsonResponse({ ok: false, error: 'Authentification Firebase obligatoire.' }, 401);
+      }
+      let identity;
+      try {
+        identity = await verifyFirebaseIdToken(bearer, env.FIREBASE_PROJECT_ID || 'jittery-gauge-jdrm3');
+      } catch (err) {
+        return jsonResponse({ ok: false, error: err instanceof Error ? err.message : 'Identité non vérifiée.' }, 401);
+      }
+
+      const limitRes = checkRateLimit(`call_join:${identity.uid}`, 24, 60 * 1000);
+      if (!limitRes.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Trop de tentatives. Réessayez dans ${limitRes.retryAfterSec} s.` },
+          429,
+        );
+      }
+
+      const parsed = await readJsonSafe(request);
+      if (!parsed.ok) return parsed.response;
+      const callId = String(parsed.data.callId || '').trim();
+      const peerId = String(parsed.data.peerId || '').trim();
+      const salonId = String(parsed.data.salonId || '').trim().slice(0, 128);
+      const role = parsed.data.role === 'caller' ? 'caller' : 'callee';
+
+      if (!/^[a-zA-Z0-9_-]{6,128}$/.test(callId) || !/^[a-zA-Z0-9_-]{3,128}$/.test(peerId)) {
+        return jsonResponse({ ok: false, error: 'Paramètres d’appel invalides.' }, 400);
+      }
+      if (peerId === identity.uid) {
+        return jsonResponse({ ok: false, error: 'Correspondant invalide.' }, 400);
+      }
+
+      const iceConfig = await buildIceConfig(env);
+      const signingSecret = env.CALL_SIGNING_SECRET?.trim() || '';
+      const hasDO = Boolean(env.CALL_ROOMS && signingSecret.length >= 16);
+      if (!hasDO) {
+        return jsonResponse({
+          ok: true,
+          callId,
+          signalingMode: 'firestore_fallback',
+          wsUrl: null,
+          token: null,
+          iceConfig,
+        });
+      }
+
+      const joinToken = await signEphemeralCallToken(
+        {
+          callId,
+          uid: identity.uid,
+          peerUid: peerId,
+          role,
+          salonId: salonId || undefined,
+          roomType: 'p2p_1to1',
+        },
+        signingSecret,
+        900,
+      );
+      const wsScheme = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${wsScheme}//${url.host}/api/calls/ws?callId=${encodeURIComponent(callId)}&token=${encodeURIComponent(joinToken.token)}`;
+      return jsonResponse({
+        ok: true,
+        callId,
+        signalingMode: 'cloudflare_durable_objects',
+        wsUrl,
+        token: joinToken.token,
+        expiresAt: joinToken.expiresAt,
+        iceConfig,
+      });
+    }
+
+    // Authenticated FCM HTTP v1 high-priority data wake-up push for native Android APK
+    if (pathname === '/api/calls/push-notify' && method === 'POST') {
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearer) {
+        return jsonResponse({ ok: false, error: 'Authentification Firebase requise.' }, 401);
+      }
+      let identity;
+      try {
+        identity = await verifyFirebaseIdToken(bearer, env.FIREBASE_PROJECT_ID || 'jittery-gauge-jdrm3');
+      } catch (err) {
+        return jsonResponse({ ok: false, error: err instanceof Error ? err.message : 'Identité non vérifiée.' }, 401);
+      }
+
+      const limitRes = checkRateLimit(`call_push:${identity.uid}`, 12, 60 * 1000);
+      if (!limitRes.allowed) {
+        return jsonResponse({ ok: false, error: `Trop de notifications envoyées. Patientez ${limitRes.retryAfterSec} s.` }, 429);
+      }
+
+      const parsed = await readJsonSafe(request);
+      if (!parsed.ok) return parsed.response;
+      const callId = String(parsed.data.callId || '').trim();
+      const callerName = String(parsed.data.callerName || identity.name || 'Appelant Bookly').slice(0, 100);
+      const salonName = String(parsed.data.salonName || '').slice(0, 100);
+      const tokens = Array.isArray(parsed.data.deviceTokens)
+        ? parsed.data.deviceTokens.map((x) => String(x || ''))
+        : [];
+      if (!/^[a-zA-Z0-9_-]{6,128}$/.test(callId)) {
+        return jsonResponse({ ok: false, error: 'Identifiant d’appel invalide.' }, 400);
+      }
+
+      const pushResult = await sendFcmCallPush({
+        serviceAccountJson: env.FCM_SERVICE_ACCOUNT_JSON,
+        deviceTokens: tokens,
+        data: {
+          type: 'bookly_incoming_call',
+          callId,
+          callerUid: identity.uid,
+          callerName,
+          salonName,
+          transport: 'webrtc_p2p',
+          createdAt: new Date().toISOString(),
+        },
+      });
+      return jsonResponse(pushResult, pushResult.status === 'fcm_not_configured' ? 503 : pushResult.ok ? 200 : 400);
     }
 
     if (pathname === '/api/calls/ws' && method === 'GET') {

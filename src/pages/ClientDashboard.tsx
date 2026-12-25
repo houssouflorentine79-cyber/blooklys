@@ -11,6 +11,7 @@ import {
   Heart,
   Home,
   Navigation,
+  Phone,
   QrCode,
   RefreshCw,
   Settings,
@@ -52,6 +53,7 @@ import { AdSlot } from '../components/AdSlot';
 import { TicketModal } from '../components/TicketModal';
 import { BooklyVoicePanel } from '../components/BooklyVoicePanel';
 import { BooklyCallPanel, type CallContactOption } from '../components/BooklyCallPanel';
+import { useBooklyCall } from '../components/BooklyCallManager';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 
 interface ClientDashboardProps {
@@ -88,6 +90,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   onBookingsChanged,
 }) => {
   const [tab, setTab] = useState<ClientTab>('overview');
+  const callCtx = useBooklyCall();
   const [selectedTicket, setSelectedTicket] = useState<Booking | null>(null);
   const [displayName, setDisplayName] = useState(user.displayName);
   const [phone, setPhone] = useState(user.phone || '');
@@ -494,6 +497,26 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                             <QrCode className="w-3.5 h-3.5" />
                             <span>Ticket</span>
                           </button>
+                          {bk.salonOwnerId && bk.salonOwnerId !== user.uid && callCtx && (
+                            <button
+                              type="button"
+                              disabled={Boolean(callCtx.activeCall)}
+                              onClick={() =>
+                                callCtx.startCall({
+                                  calleeId: bk.salonOwnerId,
+                                  calleeName: bk.salonName,
+                                  salonId: bk.salonId,
+                                  salonName: bk.salonName,
+                                  bookingId: bk.id,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-700 px-3 py-2 text-xs font-semibold cursor-pointer"
+                              title="Appeler le salon via Internet (WebRTC)"
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                              <span>Appeler</span>
+                            </button>
+                          )}
                           {canMod && (
                             <button
                               type="button"

@@ -71,6 +71,7 @@ import { BooklyLogo } from '../components/BooklyLogo';
 import { AdSlot } from '../components/AdSlot';
 import { Phase2Popup } from '../components/Phase2Popup';
 import { BooklyCallPanel, type CallContactOption } from '../components/BooklyCallPanel';
+import { useBooklyCall } from '../components/BooklyCallManager';
 
 interface SalonDashboardProps {
   user: UserProfile;
@@ -96,6 +97,7 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
   onBookingsChanged,
 }) => {
   const [tab, setTab] = useState<SalonTab>('overview');
+  const callCtx = useBooklyCall();
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [posts, setPosts] = useState<SalonPost[]>([]);
@@ -1018,6 +1020,26 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
 
                             {isActive && (
                               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                {bk.clientId && bk.clientId !== user.uid && callCtx && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(callCtx.activeCall)}
+                                    onClick={() =>
+                                      callCtx.startCall({
+                                        calleeId: bk.clientId,
+                                        calleeName: bk.clientName || 'Client Bookly',
+                                        salonId: salon.id,
+                                        salonName: salon.name,
+                                        bookingId: bk.id,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-700 px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                                    title="Appeler le client par Internet (WebRTC)"
+                                  >
+                                    <Phone className="w-3 h-3" />
+                                    <span>Appeler</span>
+                                  </button>
+                                )}
                                 {bk.status !== 'arrived' && bk.status !== 'in_progress' && (
                                   <button
                                     type="button"

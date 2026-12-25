@@ -690,5 +690,23 @@ service cloud.firestore {
       );
       allow delete: if isAdmin() && isValidId(callId);
     }
+
+    // Per-user FCM device tokens (strictly owner-isolated, never readable by other users)
+    function isValidDeviceToken(data) {
+      return data.keys().hasAll(['uid', 'token', 'platform', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'token', 'platform', 'deviceLabel', 'updatedAt']) &&
+        data.uid == request.auth.uid &&
+        data.token is string && data.token.size() >= 20 && data.token.size() <= 4096 &&
+        data.platform in ['android', 'ios', 'web'] &&
+        (!('deviceLabel' in data) || (data.deviceLabel is string && data.deviceLabel.size() <= 80)) &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    match /deviceTokens/{tokenId} {
+      allow get: if isSignedIn() && isValidId(tokenId) && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create, update: if isSignedIn() && isValidId(tokenId) && isValidDeviceToken(incoming());
+      allow delete: if isSignedIn() && isValidId(tokenId) && existing().uid == request.auth.uid;
+    }
   }
 }

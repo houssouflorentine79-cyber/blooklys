@@ -28,10 +28,12 @@ export interface BooklyCallStatusResponse {
   signalingEngine: 'cloudflare_durable_objects' | 'firestore_realtime_fallback';
   durableObjectsReady: boolean;
   ephemeralTokenReady: boolean;
+  iceRestartSupported?: boolean;
   stunReady: boolean;
   turnConfigured: boolean;
   turnProvider: 'cloudflare_turn' | 'coturn_rest' | 'static_env' | 'none';
   fcmConfigured: boolean;
+  fcmMode?: 'http_v1' | 'legacy_key_only' | 'none';
   closedAppRingingReady: boolean;
   closedAppNote: string;
 }
@@ -255,9 +257,100 @@ export async function requestCallSessionFromServer(params: {
     signalingMode: data.signalingMode || 'firestore_fallback',
     wsUrl: data.wsUrl || null,
     callerToken: data.callerToken || null,
-    calleeToken: data.calleeToken || null,
     iceConfig: data.iceConfig || DEFAULT_FALLBACK_ICE,
   };
+}
+
+export async function joinCallSessionOnServer(params: {
+  callId: string;
+  peerId: string;
+  salonId?: string;
+  role: 'caller' | 'callee';
+}): Promise<{
+  signalingMode: 'cloudflare_durable_objects' | 'firestore_fallback';
+  wsUrl: string | null;
+  token: string | null;
+  iceConfig: BooklyIceConfig;
+}> {
+  try {
+    const headers = await getBearerHeaders();
+    const res = await fetch('/api/calls/join', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) {
+      return {
+        signalingMode: 'firestore_fallback',
+        wsUrl: null,
+        token: null,
+        iceConfig: await fetchCallIceConfig(),
+      };
+    }
+    const data = await res.json();
+    return {
+      signalingMode: data.signalingMode || 'firestore_fallback',
+      wsUrl: data.wsUrl || null,
+      token: data.token || null,
+      iceConfig: data.iceConfig || DEFAULT_FALLBACK_ICE,
+    };
+  } catch {
+    return {
+      signalingMode: 'firestore_fallback',
+      wsUrl: null,
+      token: null,
+      iceConfig: await fetchCallIceConfig(),
+    };
+  }
+}
+
+export async function getMicrophonePermissionState(): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.permissions?.query) return 'unknown';
+    const status = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+    return status.state;
+  } catch {
+    return 'unknown';
+  }
+}
+
+export async function registerMyDevicePushToken(params: {
+  uid: string;
+  token: string;
+  platform: 'android' | 'ios' | 'web';
+  deviceLabel?: string;
+}): Promise<void> {
+  const clean = params.token.trim();
+  if (!params.uid || clean.length < 20) return;
+  const docId = `dt_${params.uid}_${params.platform}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 150);
+  await setDoc(doc(db, 'deviceTokens', docId), {
+    uid: params.uid,
+    token: clean.slice(0, 4096),
+    platform: params.platform,
+    deviceLabel: (params.deviceLabel || params.platform).slice(0, 80),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function requestCallPushWakeup(params: {
+  callId: string;
+  callerName: string;
+  salonName?: string;
+  deviceTokens: string[];
+}): Promise<{ ok: boolean; status: string }> {
+  if (!params.deviceTokens.length) return { ok: false, status: 'no_tokens' };
+  try {
+    const headers = await getBearerHeaders();
+    const res = await fetch('/api/calls/push-notify', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const data = (await res.json()) as { ok?: boolean; status?: string };
+    return { ok: Boolean(data.ok), status: data.status || 'unknown' };
+  } catch {
+    return { ok: false, status: 'network_error' };
+  }
 }
 
 export async function detectIcePath(pc: RTCPeerConnection): Promise<CallIcePathType> {

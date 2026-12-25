@@ -7,129 +7,101 @@
 ## 1. Architecture cible conservée
 
 ```
-[Client Web / PWA / Futur APK Android]
+[Client Web / PWA / Futur APK Android (/android-voip/)]
           │
           ├── HTTPS (static) ────────────► Cloudflare Pages (React 19 + Vite 8)
           │
           ├── Firebase Auth (ID Token) ──► Google / Firebase Authentication
           │
-          ├── Temps réel & historique ───► Cloud Firestore
+          ├── Temps réel & historique ───► Cloud Firestore (règles déployées)
           │     • /callPresence/{userId}
           │     • /callBlocks/{blockId}
-          │     • /callSessions/{callId} (+ candidates)
-          │     • /notifications/{id}
-          │     • /salonReports/{id}
+          │     • /callSessions/{callId}
+          │     • /deviceTokens/{tokenId} (isolé propriétaire uniquement)
+          │     • /notifications/{id} & /reports/{id}
           │
           ├── Signalisation & API ───────► Cloudflare Worker (/worker/index.ts)
           │     • GET  /api/calls/status       (public, sans secret)
           │     • GET  /api/calls/ice-config   (Bearer Firebase ID Token)
-          │     • POST /api/calls/session      (Bearer + rate limit 12/min + jetons éphémères)
+          │     • POST /api/calls/session      (Bearer + rate limit 12/min + callerToken éphémère)
+          │     • POST /api/calls/join         (Bearer + rate limit 24/min + calleeToken éphémère)
+          │     • POST /api/calls/push-notify  (Bearer + rate limit 12/min + FCM HTTP v1)
           │     • GET  /api/calls/ws           (WebSocket vers Durable Object)
           │           │
           │           └── Durable Object : BooklyCallRoom (/worker/callDurableObject.ts)
           │                 • État de session, maxParticipants (2 actuellement, extensible)
-          │                 • Relais SDP (offer/answer) & ICE candidates
+          │                 • Relais bidirectionnel SDP (offer/answer) & ICE candidates
           │                 • Alarme serveur 45 s (appel manqué automatique)
           │
-          └── Audio chiffré DTLS-SRTP ───► WebRTC (P2P direct prioritaire)
-                • ICE + STUN publics gratuits (Google / Cloudflare)
+          └── Audio chiffré DTLS-SRTP ───► WebRTC (P2P direct + ICE restart)
+                • File d'attente ICE distante avant setRemoteDescription
+                • Reconnexion automatique ICE restart (2 tentatives, délai 12 s)
+                • STUN publics gratuits (Google / Cloudflare)
                 • Relais TURN externe uniquement si le NAT strict bloque le P2P
                   (IMPORTANT : Workers et Durable Objects ne remplacent PAS un serveur TURN)
 ```
 
-### Séparation signalisation vs média
-- **Cloudflare Workers + Durable Objects** assurent **uniquement** l'authentification JWT (RS256 via Web Crypto sur les clés publiques Google), le rate limiting, la délivrance de jetons éphémères HMAC-SHA256, la signalisation WebSocket et la minuterie d'appel manqué (`setAlarm`).
-- **Le flux audio** circule **directement en WebRTC chiffré (DTLS-SRTP)** entre les deux appareils dès que la traversée NAT réussit avec STUN.
-- **Un serveur TURN externe** n'est sollicité qu'en secours lorsque deux appareils sont derrière des NAT symétriques ou pare-feu restrictifs (4G/5G opérateur, Wi-Fi d'entreprise).
+---
+
+## 2. Correctifs critiques appliqués
+
+1. **`Permissions-Policy: microphone=(self)`** dans `/public/_headers`, `/server.ts` et `/worker/index.ts` (auparavant `microphone=()`, ce qui bloquait le micro).
+2. **Signalisation Durable Object bidirectionnelle** : l'appelant **et** le destinataire se connectent désormais au WebSocket DO (le destinataire obtient son propre jeton via `POST /api/calls/join`, le `calleeToken` n'est plus renvoyé à l'appelant).
+3. **File d'attente des candidats ICE distants** : aucun candidat arrivé avant `setRemoteDescription` n'est perdu.
+4. **Reconnexion ICE restart réelle** sur coupure réseau (`disconnected` / événement navigateur `online`) avec indicateur `Reconnexion réseau…` et bouton `Réessayer`.
+5. **Durée d'appel exacte par ref** : le compteur ne démarre qu'à `connectionState === 'connected'`.
+6. **Boutons d'appel intégrés partout** : profils professionnels (`SalonProfilePage.tsx`), cartes de réservation Client (`ClientDashboard.tsx`), lignes de réservation Salon (`SalonDashboard.tsx`), onglet *Appels* Salon, *Bookly Voice* Client/Admin.
 
 ---
 
-## 2. Correctif critique appliqué
+## 3. Étude Cloudflare Realtime TURN & SFU vs alternatives (RIEN de payant activé)
 
-Les en-têtes HTTP de sécurité contenaient `Permissions-Policy: microphone=()` dans :
-- `/public/_headers`
-- `/server.ts`
-- `/worker/index.ts`
-
-Cette directive bloquait silencieusement `navigator.mediaDevices.getUserMedia({ audio: true })` pour tous les appels WebRTC. Elle a été remplacée par `Permissions-Policy: microphone=(self)` tout en conservant `camera=()` et `geolocation=()`.
-
----
-
-## 3. Étude comparative des fournisseurs TURN (RIEN de payant activé)
-
-| Fournisseur | Palier gratuit | Coût au-delà | Intégration déjà prête dans Bookly | Remarques |
+| Fournisseur | Usage | Palier gratuit | Coût estimé au-delà | Prêt dans Bookly ? |
 |---|---|---|---|---|
-| **Cloudflare Realtime TURN** *(Recommandé si déploiement Cloudflare)* | ~1 000 Go/mois sortant inclus (selon grille Cloudflare Calls / Realtime) | ~0,05 $/Go sortant | Oui (`CLOUDFLARE_TURN_KEY_ID` + `CLOUDFLARE_TURN_API_TOKEN`) | Même facture/console que Pages & Workers, identifiants éphémères générés côté Worker |
-| **Coturn auto-hébergé** | Logiciel open source gratuit | Coût d'une VM (contraire à la préférence sans VPS) | Oui (`TURN_URL` + `TURN_STATIC_SECRET` REST HMAC-SHA1) | Maintenance sécurité/TLS/bande passante à votre charge |
-| **Metered.ca** | Palier gratuit limité (~500 Mo/mois) | Plans mensuels ou à l'usage | Oui (via identifiants REST/statiques serveur) | Utile pour prototypage rapide |
-| **Twilio NTS (Network Traversal)** | Crédit d'essai limité | ~0,40 $/Go | Oui (via serveur proxy) | Très fiable mais nettement plus cher que Cloudflare TURN |
-
-> **État actuel** : **Aucun fournisseur TURN payant n'a été activé.** Sans variables TURN, Bookly Call utilise les serveurs **STUN publics gratuits** (`stun:stun.cloudflare.com:3478`, `stun:stun.l.google.com:19302`) et affiche honnêtement dans l'interface si la connexion est `Direct P2P` ou `Relais TURN`.
+| **Cloudflare Realtime TURN** *(Recommandé)* | Relais audio NAT strict (4G/5G/pare-feu) | ~1 000 Go/mois inclus (selon grille Cloudflare Realtime) | ~0,05 $/Go sortant | Oui (`CLOUDFLARE_TURN_KEY_ID` + `CLOUDFLARE_TURN_API_TOKEN`) |
+| **Cloudflare Realtime SFU** *(Évolution future)* | Appels de groupe (3+ participants) | Quota mensuel gratuit | ~0,05 $/Go sortant | Schéma réservé (`group_sfu_reserved`) |
+| **Coturn auto-hébergé** | Alternative TURN open source | Logiciel gratuit | Coût VPS + bande passante | Oui (`TURN_SERVER_URL` + `TURN_STATIC_SECRET`) |
+| **Metered.ca / Twilio NTS** | Alternatives TURN managées | Limité (~500 Mo) | Variable (Twilio ~0,40 $/Go) | Oui via env serveur |
+| **Firebase Cloud Messaging (FCM HTTP v1)** | Réveil APK Android | Gratuit | 0 € | Oui (`FCM_SERVICE_ACCOUNT_JSON`) |
 
 ---
 
-## 4. Table exacte des variables d'environnement requises
+## 4. Tableau exact des variables de configuration (zéro doublon, zéro secret frontend)
 
-| Variable | Service | Destination | Visibilité | Utilité | Coût estimé |
+| Variable | Service | Destination exacte | Secret ou variable | Obligatoire ? | État actuel |
 |---|---|---|---|---|---|
-| `FIREBASE_PROJECT_ID` | Firebase Auth | Worker & Serveur Node | Non secret | Vérification RS256 de l'audience (`aud`) et de l'émetteur (`iss`) des Firebase ID Tokens | Gratuit (inclus) |
-| `CALL_SIGNING_SECRET` | Bookly Call | Worker (`wrangler secret put`) & Serveur Node | **SECRET** | Signature HMAC-SHA256 des jetons de session d'appel éphémères (ne jamais exposer en `VITE_*`) | Gratuit |
-| `CLOUDFLARE_TURN_KEY_ID` | Cloudflare Realtime TURN | Worker & Serveur Node | Non secret (config serveur) | Identifiant de la clé TURN Cloudflare Calls (optionnel) | Gratuit jusqu'au quota (~1 000 Go/mois) puis ~0,05 $/Go |
-| `CLOUDFLARE_TURN_API_TOKEN` | Cloudflare Realtime TURN | Worker (`wrangler secret put`) & Serveur Node | **SECRET** | Génération serveur d'identifiants TURN temporaires (optionnel, **jamais** côté client) | Idem |
-| `TURN_URL` / `TURN_STATIC_SECRET` | Coturn / TURN alternatif | Worker (`wrangler secret put`) & Serveur Node | **SECRET** | Mode alternatif HMAC-SHA1 REST pour Coturn auto-hébergé si choisi plus tard | Coût de l'hébergeur choisi |
-| `VITE_RECAPTCHA_SITE_KEY` | Firebase App Check | Cloudflare Pages (build frontend) | Public | Protection anti-abus Firestore/Auth (optionnelle) | Gratuit (quota reCAPTCHA v3) |
-| `B2_KEY_ID` / `B2_APPLICATION_KEY` / `B2_BUCKET_NAME` | Backblaze B2 | Worker / Serveur Node | **SECRET** (clés) | Stockage médias existant (conservé intact) | Inchangé |
-| `GEMINI_API_KEY` | Bookly Voice IA (futur) | Serveur / Worker uniquement | **SECRET** | Non activé pour les appels vocaux en direct sans accord explicite | À l'usage (non activé) |
+| `VITE_RECAPTCHA_SITE_KEY` | Firebase App Check | **Cloudflare Pages** (build frontend) | Variable publique | Optionnelle | À renseigner si App Check activé |
+| `FIREBASE_PROJECT_ID` | Firebase Auth | **Cloudflare Workers** (`wrangler.jsonc` / env) | Variable | Oui (défaut `jittery-gauge-jdrm3`) | Configurée par défaut |
+| `CALL_SIGNING_SECRET` | Bookly Call (DO WS) | **Cloudflare Workers** (`wrangler secret put`) | **Secret** | **Oui en prod DO** | Manquante |
+| `CLOUDFLARE_TURN_KEY_ID` | Cloudflare Realtime TURN | **Cloudflare Workers** (env) | Variable serveur | Recommandée (4G/5G) | Manquante |
+| `CLOUDFLARE_TURN_API_TOKEN` | Cloudflare Realtime TURN | **Cloudflare Workers** (`wrangler secret put`) | **Secret** | Recommandée (4G/5G) | Manquante |
+| `TURN_SERVER_URL` | Coturn / TURN alternatif | **Cloudflare Workers** (env) | Variable serveur | Alternative à CF TURN | Manquante |
+| `TURN_STATIC_SECRET` | Coturn REST HMAC-SHA1 | **Cloudflare Workers** (`wrangler secret put`) | **Secret** | Alternative à CF TURN | Manquante |
+| `FCM_SERVICE_ACCOUNT_JSON` | FCM HTTP v1 (Android) | **Cloudflare Workers** (`wrangler secret put`) | **Secret** | **Oui pour réveil APK** | Manquante |
+| `FCM_SERVER_KEY` | FCM Legacy (déprécié) | **Cloudflare Workers** | **Secret** | Non (préférer HTTP v1) | Manquante |
+| `APNS_VOIP_KEY_ID` / `APNS_VOIP_TEAM_ID` | Apple PushKit (iOS futur) | **Cloudflare Workers** | **Secret** | Optionnelle (iOS uniquement) | Manquante |
+| `GEMINI_API_KEY` | Bookly Voice IA (futur) | **Cloudflare Workers** / Serveur | **Secret** | Optionnelle (IA uniquement) | Configurée selon environnement |
+| `B2_ENDPOINT` / `B2_REGION` / `B2_BUCKET_NAME` | Backblaze B2 (existant) | **Cloudflare Workers** (env) | Variables serveur | Oui (existant) | Inchangé |
+| `B2_KEY_ID` / `B2_APPLICATION_KEY` | Backblaze B2 (existant) | **Cloudflare Workers** (`wrangler secret put`) | **Secrets** | Oui (existant) | Inchangé |
+| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | Stripe Phase 2 (existant) | **Cloudflare Workers** (`wrangler secret put`) | **Secrets** | Non (Phase 2) | Inchangé |
+| `google-services.json` | Firebase Android | Projet APK (`/android/app/`) | Fichier config app | **Oui pour compiler l'APK** | À ajouter lors du build Android |
 
 ---
 
-## 5. Sécurité mise en place
+## 5. Matrice des 13 tests obligatoires
 
-- **Authentification obligatoire** : `/api/calls/ice-config` et `/api/calls/session` exigent un `Authorization: Bearer <Firebase ID Token>` vérifié cryptographiquement (RS256 via `crypto.subtle` + JWKs publiques Google mises en cache — aucune clé privée de service account requise).
-- **Jetons éphémères** : chaque appel crée deux jetons HMAC-SHA256 à courte durée de vie (15 min) liés à `callId`, `uid`, `role` (`caller` / `callee`).
-- **Rate limiting anti-abus** : plafond de 12 créations d'appels par minute et par utilisateur (`checkRateLimit`).
-- **Blocage & signalement** : collection `/callBlocks/{blockId}` vérifiée avant appel et à la réception (rejet automatique côté destinataire si bloqué), signalement intégré dans `/salonReports`.
-- **Zéro secret côté frontend** : `CALL_SIGNING_SECRET`, `CLOUDFLARE_TURN_API_TOKEN` et `TURN_STATIC_SECRET` restent strictement côté serveur/Worker.
-- **Règles Firestore zero-trust** : `/callPresence/{userId}`, `/callBlocks/{blockId}`, `/callSessions/{callId}` et ses sous-collections `candidates` restreints aux seuls participants authentifiés (déployées).
-
----
-
-## 6. Statut réel de l'application Android APK & appels application fermée
-
-**Constat d'audit honnête** : Ce dépôt **ne contient aucun fichier `.apk`, aucun dossier `android/`, aucun `capacitor.config.*`, ni `build.gradle`.** Il s'agit actuellement d'une application Web / PWA responsive.
-
-Pour recevoir un appel entrant lorsque l'application Android est **en arrière-plan ou fermée**, il faudra intégrer dans votre projet APK natif (ou wrapper Capacitor/Android) :
-1. **Firebase Cloud Messaging (FCM)** avec messages de données `priority: "high"` déclenchés côté serveur au moment de la création d'un `/callSessions/{callId}` (ne **jamais** exposer la clé serveur FCM dans le frontend).
-2. **Android `TelecomManager` / `ConnectionService`** (ou bibliothèque dédiée type `react-native-callkeep` / plugin natif Kotlin) pour afficher l'écran d'appel entrant système et gérer l'audio focus / Bluetooth / bouton volume.
-3. **Permissions Android** : `RECORD_AUDIO`, `POST_NOTIFICATIONS` (Android 13+), `USE_FULL_SCREEN_INTENT` (soumis aux restrictions Android 14+), et exemption d'optimisation batterie si l'utilisateur l'autorise.
-4. **Vérité technique** :
-   - **Une notification push n'est PAS un appel réel.** Elle sert uniquement à réveiller l'application pour qu'elle établisse la session WebRTC.
-   - **Aucune garantie absolue de réveil** ne peut être promise si l'appareil est hors ligne, en mode économie d'énergie agressive (constructeurs Xiaomi/Oppo/Huawei/Samsung), ou si l'utilisateur a forcé l'arrêt de l'app.
-   - **Des tests sur véritables téléphones Android physiques** (premier plan, arrière-plan, écran verrouillé, app fermée) sont obligatoires avant toute promesse de fiabilité.
-
----
-
-## 7. Extensibilité future prévue (non activée)
-
-Le schéma `CallSession` inclut déjà :
-- `roomType`: `'p2p_audio'` (actif) | `'group_sfu_reserved'` (réservé pour appels de groupe via Cloudflare Calls SFU ou LiveKit).
-- `maxParticipants`: `2` (extensible pour réunions / salons).
-- `participantKind`: `'human'` (actif) | `'bookly_voice_ai'` (hook futur pour Bookly Voice IA, sans coût IA activé).
-
----
-
-## 8. Matrice de tests : automatisés vs tests terrain requis
-
-| Scénario | Type | Statut |
-|---|---|---|
-| Vérification JWT Firebase RS256 valide / expiré / falsifié / mauvaise audience | Test unitaire automatisé | Exécuté dans `tests/bookly.test.ts` |
-| Jeton éphémère HMAC-SHA256 valide / expiré / altéré | Test unitaire automatisé | Exécuté dans `tests/bookly.test.ts` |
-| Rate limiting (autorisé jusqu'au seuil, bloqué ensuite) | Test unitaire automatisé | Exécuté dans `tests/bookly.test.ts` |
-| Configuration ICE par défaut (STUN gratuit) & Coturn HMAC sans fuite du secret | Test unitaire automatisé | Exécuté dans `tests/bookly.test.ts` |
-| Endpoints Worker (`/api/calls/status`, 401 sans Bearer, 503 sans DO) | Test d'intégration Worker | Exécuté dans `tests/bookly.test.ts` |
-| Formatage durée, détection présence en ligne (>2 min = hors ligne), blocage | Test unitaire automatisé | Exécuté dans `tests/bookly.test.ts` |
-| Appel audio réel entre 2 vrais appareils (entrant/sortant/refus/occupé/manqué) | **Test terrain obligatoire** | **NON exécuté** (requiert 2 vrais appareils) |
-| Traversée P2P directe Wi-Fi → Wi-Fi | **Test terrain obligatoire** | **NON exécuté** |
-| Relais TURN réel (4G/5G NAT symétrique ou pare-feu strict) | **Test terrain obligatoire** | **NON exécuté** (TURN externe non activé) |
-| Coupure / reconnexion Internet en cours d'appel | **Test terrain obligatoire** | **NON exécuté** |
-| Réveil Android application fermée via FCM + `ConnectionService` | **Test terrain obligatoire** | **NON exécuté** (projet APK absent du dépôt) |
+| # | Scénario | Type | Statut réel |
+|---|---|---|---|
+| 1 | Appel entre deux utilisateurs connectés (session, jetons, signalisation) | Unitaires + Worker (`tests/bookly.test.ts`) + **terrain** | Contrat/sécurité **RÉUSSI** ; audio réel 2 comptes **NON réalisé** |
+| 2 | Appel sur deux téléphones Android | **Terrain obligatoire** | **NON réalisé** (pas de téléphones physiques ni APK compilé) |
+| 3 | Appel avec Wi-Fi | **Terrain obligatoire** | **NON réalisé** |
+| 4 | Appel avec données mobiles (4G/5G) | **Terrain obligatoire** | **NON réalisé** |
+| 5 | Connexion directe WebRTC (P2P) | **Terrain obligatoire** | **NON réalisé** |
+| 6 | Connexion avec relais TURN | Config générée testée + **terrain** | HMAC Coturn sans fuite **RÉUSSI** ; relais réel **NON réalisé** (TURN non activé) |
+| 7 | Refus d'appel | Logique intégrée + **terrain** | **NON réalisé sur audio réel** |
+| 8 | Appel manqué (timeout 45 s + notification) | Alarme DO + timer client + **terrain** | **NON réalisé sur audio réel** |
+| 9 | Fin d'appel & durée exacte | Unitaire (`computeCallDurationSec`) + **terrain** | Calcul exact **RÉUSSI** ; fin audio réelle **NON réalisé** |
+| 10 | Perte de connexion pendant un appel (ICE restart) | Implémenté (2 essais, 12 s) + **terrain** | **NON réalisé sur coupure réelle** |
+| 11 | Réception lorsque l'app est en arrière-plan | Template Kotlin prêt + **terrain** | **NON réalisé** |
+| 12 | Réception lorsque l'APK est fermé (FCM + Telecom) | FCM HTTP v1 serveur + Kotlin prêt + **terrain** | Route serveur honnête **RÉUSSIE** ; test APK fermé **NON réalisé** |
+| 13 | Permissions micro, auth JWT RS256, jetons éphémères, rate limit, redaction logs, 0 GSM | Automatisé (`tests/bookly.test.ts`) | **RÉUSSI** (voir total tests) |
