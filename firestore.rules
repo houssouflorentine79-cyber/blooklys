@@ -46,7 +46,8 @@ service cloud.firestore {
         data.phase is number && (data.phase == 1 || data.phase == 2) &&
         data.subscriptionPriceEur is number && data.subscriptionPriceEur >= 0 && data.subscriptionPriceEur <= 1000 &&
         data.subscriptionMonths is number && data.subscriptionMonths >= 1 && data.subscriptionMonths <= 24 &&
-        data.trialDays is number && data.trialDays >= 0 && data.trialDays <= 365;
+        data.trialDays is number && data.trialDays >= 0 && data.trialDays <= 365 &&
+        (!('salonRecoveryDays' in data) || (data.salonRecoveryDays is number && data.salonRecoveryDays >= 1 && data.salonRecoveryDays <= 365));
     }
 
     function isValidUser(data, userId) {
@@ -78,8 +79,15 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
         data.city is string && data.city.size() >= 2 && data.city.size() <= 100 &&
         data.ownerId is string && data.ownerId.size() <= 128 &&
-        data.status in ['active', 'trial', 'suspended', 'pending'] &&
+        data.status in ['active', 'trial', 'suspended', 'pending', 'inactive', 'deleted'] &&
         data.subscriptionStatus in ['free_phase1', 'trial', 'active', 'expired', 'declined'] &&
+        (!('profileComplete' in data) || data.profileComplete is bool) &&
+        (!('activeServiceCount' in data) || (data.activeServiceCount is number && data.activeServiceCount >= 0 && data.activeServiceCount <= 500)) &&
+        (!('deactivatedAt' in data) || (data.deactivatedAt is string && data.deactivatedAt.size() <= 40)) &&
+        (!('deletedAt' in data) || (data.deletedAt is string && data.deletedAt.size() <= 40)) &&
+        (!('deletedBy' in data) || (data.deletedBy is string && data.deletedBy.size() <= 128)) &&
+        (!('recoveryDeadline' in data) || (data.recoveryDeadline is string && data.recoveryDeadline.size() <= 40)) &&
+        (!('deletionReason' in data) || (data.deletionReason is string && data.deletionReason.size() <= 300)) &&
         (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 200)) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 1200)) &&
         (!('address' in data) || (data.address is string && data.address.size() <= 240)) &&
@@ -352,6 +360,43 @@ service cloud.firestore {
       allow create, update: if isAdmin() && isValidVoiceConfig(incoming());
     }
 
+    function isValidAppReleaseConfig(data) {
+      return data.keys().hasAll(['latestVersion', 'minMandatoryVersion', 'recommendedVersion', 'releaseNotes', 'blockingEnabled']) &&
+        data.latestVersion is string && data.latestVersion.matches('^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.-]+)?$') && data.latestVersion.size() <= 32 &&
+        data.minMandatoryVersion is string && data.minMandatoryVersion.matches('^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.-]+)?$') && data.minMandatoryVersion.size() <= 32 &&
+        data.recommendedVersion is string && data.recommendedVersion.matches('^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.-]+)?$') && data.recommendedVersion.size() <= 32 &&
+        data.releaseNotes is string && data.releaseNotes.size() <= 2000 &&
+        data.blockingEnabled is bool &&
+        (!('latestVersionCode' in data) || (data.latestVersionCode is number && data.latestVersionCode >= 1)) &&
+        (!('downloadUrl' in data) || (data.downloadUrl is string && (data.downloadUrl.size() == 0 || (data.downloadUrl.size() <= 600 && data.downloadUrl.matches('^https://.*'))))) &&
+        (!('githubRepoUrl' in data) || (data.githubRepoUrl is string && (data.githubRepoUrl.size() == 0 || (data.githubRepoUrl.size() <= 300 && data.githubRepoUrl.matches('^https://.*')))));
+    }
+
+    function isValidAppReleaseRecord(data) {
+      return data.keys().hasAll(['version', 'minMandatoryVersion', 'recommendedVersion', 'releaseNotes', 'blockingEnabled', 'publishedAt']) &&
+        data.version is string && data.version.matches('^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.-]+)?$') && data.version.size() <= 32 &&
+        data.minMandatoryVersion is string && data.minMandatoryVersion.matches('^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.-]+)?$') && data.minMandatoryVersion.size() <= 32 &&
+        data.recommendedVersion is string && data.recommendedVersion.matches('^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.-]+)?$') && data.recommendedVersion.size() <= 32 &&
+        data.releaseNotes is string && data.releaseNotes.size() <= 2000 &&
+        data.blockingEnabled is bool &&
+        data.publishedAt is string && data.publishedAt.size() <= 40 &&
+        (!('downloadUrl' in data) || (data.downloadUrl is string && (data.downloadUrl.size() == 0 || (data.downloadUrl.size() <= 600 && data.downloadUrl.matches('^https://.*'))))) &&
+        (!('isRollback' in data) || data.isRollback is bool) &&
+        (!('previousVersion' in data) || (data.previousVersion is string && data.previousVersion.size() <= 32));
+    }
+
+    // Centralized Android APK release & mandatory update config (public read for update checks; admin-only write)
+    match /config/appRelease {
+      allow get: if true;
+      allow create, update: if isAdmin() && isValidAppReleaseConfig(incoming());
+
+      match /history/{releaseId} {
+        allow get, list: if isAdmin();
+        allow create: if isAdmin() && isValidId(releaseId) && isValidAppReleaseRecord(incoming());
+        allow update, delete: if false;
+      }
+    }
+
     // Admins registry
     match /admins/{adminId} {
       allow get: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
@@ -403,12 +448,18 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid &&
           incoming().ownerId == existing().ownerId &&
           incoming().verified == existing().verified &&
-          incoming().status == existing().status &&
+          // Owner may toggle active <-> inactive <-> deleted (soft-delete only), never override admin suspension
+          (
+            incoming().status == existing().status ||
+            (existing().status != 'suspended' && incoming().status in ['active', 'inactive', 'deleted'])
+          ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'tagline', 'description', 'address', 'city', 'phone', 'email',
             'logoUrl', 'coverUrl', 'categories', 'galleryUrls', 'hours', 'closedDates',
             'cancellationHoursBefore', 'allowModification', 'prepBufferMin',
             'delayMinutes', 'delayMessage', 'voiceSettings',
+            'profileComplete', 'activeServiceCount', 'status',
+            'deactivatedAt', 'deletedAt', 'deletedBy', 'recoveryDeadline', 'deletionReason',
             'subscriptionStatus', 'phase2Decision', 'trialEndsAt', 'updatedAt'
           ])
         )

@@ -10,6 +10,7 @@
         "subscriptionPriceEur": { "type": "number" },
         "subscriptionMonths": { "type": "number" },
         "trialDays": { "type": "number" },
+        "salonRecoveryDays": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "maxLength": 128 }
       },
@@ -49,8 +50,15 @@
         "logoUrl": { "type": "string", "maxLength": 500 },
         "coverUrl": { "type": "string", "maxLength": 500 },
         "ownerId": { "type": "string", "maxLength": 128 },
-        "status": { "type": "string", "enum": ["active", "trial", "suspended", "pending"] },
+        "status": { "type": "string", "enum": ["active", "trial", "suspended", "pending", "inactive", "deleted"] },
         "verified": { "type": "boolean" },
+        "profileComplete": { "type": "boolean" },
+        "activeServiceCount": { "type": "number" },
+        "deactivatedAt": { "type": "string", "maxLength": 40 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "deletedBy": { "type": "string", "maxLength": 128 },
+        "recoveryDeadline": { "type": "string", "maxLength": 40 },
+        "deletionReason": { "type": "string", "maxLength": 300 },
         "subscriptionStatus": { "type": "string", "enum": ["free_phase1", "trial", "active", "expired", "declined"] },
         "rating": { "type": "number" },
         "reviewCount": { "type": "number" },
@@ -391,6 +399,43 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "token", "platform", "updatedAt"]
+    },
+    "AppReleaseConfig": {
+      "title": "AppReleaseConfig",
+      "description": "Centralized Bookly APK version & mandatory update policy managed by Super Admin",
+      "type": "object",
+      "properties": {
+        "latestVersion": { "type": "string", "maxLength": 32 },
+        "latestVersionCode": { "type": "number" },
+        "minMandatoryVersion": { "type": "string", "maxLength": 32 },
+        "recommendedVersion": { "type": "string", "maxLength": 32 },
+        "downloadUrl": { "type": "string", "maxLength": 600 },
+        "releaseNotes": { "type": "string", "maxLength": 2000 },
+        "blockingEnabled": { "type": "boolean" },
+        "githubRepoUrl": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["latestVersion", "minMandatoryVersion", "recommendedVersion", "releaseNotes", "blockingEnabled"]
+    },
+    "AppReleaseRecord": {
+      "title": "AppReleaseRecord",
+      "description": "Immutable historical release snapshot supporting Super Admin rollback",
+      "type": "object",
+      "properties": {
+        "version": { "type": "string", "maxLength": 32 },
+        "versionCode": { "type": "number" },
+        "minMandatoryVersion": { "type": "string", "maxLength": 32 },
+        "recommendedVersion": { "type": "string", "maxLength": 32 },
+        "downloadUrl": { "type": "string", "maxLength": 600 },
+        "releaseNotes": { "type": "string", "maxLength": 2000 },
+        "blockingEnabled": { "type": "boolean" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "publishedBy": { "type": "string", "maxLength": 128 },
+        "isRollback": { "type": "boolean" },
+        "previousVersion": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["version", "minMandatoryVersion", "recommendedVersion", "releaseNotes", "blockingEnabled", "publishedAt"]
     }
   },
   "firestore": {
@@ -398,6 +443,8 @@
     "/config/integrations": { "schema": { "$ref": "IntegrationsConfig" }, "description": "Public verification meta tags and consented analytics configuration" },
     "/config/storage": { "schema": { "$ref": "StorageConfig" }, "description": "Non-secret Backblaze B2 display metadata" },
     "/config/voice": { "schema": { "$ref": "VoiceGlobalConfig" }, "description": "Global Bookly Voice VoIP/AI settings and budget guardrails" },
+    "/config/appRelease": { "schema": { "$ref": "AppReleaseConfig" }, "description": "Centralized Android APK release & mandatory update configuration" },
+    "/config/appRelease/history/{releaseId}": { "schema": { "$ref": "AppReleaseRecord" }, "description": "Immutable release history enabling rollback" },
     "/users/{userId}": { "schema": { "$ref": "UserProfile" }, "description": "Private user profiles isolated to owner or Super Admin" },
     "/salons/{salonId}": { "schema": { "$ref": "Salon" }, "description": "Public salon profiles with owner/admin controls" },
     "/salons/{salonId}/services/{serviceId}": { "schema": { "$ref": "Service" }, "description": "Salon service catalog" },

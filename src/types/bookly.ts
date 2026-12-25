@@ -16,6 +16,7 @@ export interface PlatformConfig {
   subscriptionPriceEur: number;
   subscriptionMonths: number;
   trialDays: number;
+  salonRecoveryDays?: number;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -78,8 +79,15 @@ export interface Salon {
   delayMessage?: string;
   voiceSettings?: SalonVoiceSettings;
   ownerId: string;
-  status: 'active' | 'trial' | 'suspended' | 'pending';
+  status: 'active' | 'trial' | 'suspended' | 'pending' | 'inactive' | 'deleted';
   verified?: boolean;
+  profileComplete?: boolean;
+  activeServiceCount?: number;
+  deactivatedAt?: string;
+  deletedAt?: string;
+  deletedBy?: string;
+  recoveryDeadline?: string;
+  deletionReason?: string;
   subscriptionStatus: 'free_phase1' | 'trial' | 'active' | 'expired' | 'declined';
   phase2Decision?: 'accepted_trial' | 'subscribed' | 'declined';
   trialEndsAt?: string;

@@ -13,6 +13,13 @@ import {
   signEphemeralCallToken,
   verifyFirebaseIdToken,
 } from './worker/firebaseJwt.ts';
+import {
+  buildServerVersionResponse,
+  fetchPublicAppReleaseConfig,
+  isVerifiedSuperAdminEmail,
+  validateMediaUploadMetadata,
+  validateReleasePayload,
+} from './worker/appReleaseCheck.ts';
 
 dotenv.config();
 
@@ -305,31 +312,11 @@ app.post('/api/storage/b2/verify', async (req, res) => {
 
 // Validate media upload metadata before saving (ready for B2 S3 presigned URLs)
 app.post('/api/media/validate-upload', (req, res) => {
-  const { filename, contentType, sizeBytes, folder } = req.body ?? {};
-  const allowedTypes = new Set([
-    'image/jpeg',
-    'image/png',
-    'image/webp',
-    'image/gif',
-    'video/mp4',
-    'video/webm',
-    'application/pdf',
-  ]);
-  const allowedFolders = new Set(['logos', 'galleries', 'posts', 'tickets', 'ads']);
-
-  if (typeof filename !== 'string' || !filename.trim() || filename.length > 180) {
-    res.status(400).json({ ok: false, error: 'Nom de fichier invalide.' });
+  const check = validateMediaUploadMetadata(req.body ?? {});
+  if (!check.ok) {
+    res.status(400).json({ ok: false, error: check.error });
     return;
   }
-  if (typeof contentType !== 'string' || !allowedTypes.has(contentType)) {
-    res.status(400).json({ ok: false, error: 'Type de fichier non autorisé.' });
-    return;
-  }
-  if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > 50 * 1024 * 1024) {
-    res.status(400).json({ ok: false, error: 'Taille maximale autorisée : 50 Mo.' });
-    return;
-  }
-  const safeFolder = typeof folder === 'string' && allowedFolders.has(folder) ? folder : 'galleries';
   const configured = Boolean(
     process.env.B2_ENDPOINT?.trim() &&
       process.env.B2_BUCKET_NAME?.trim() &&
@@ -340,11 +327,55 @@ app.post('/api/media/validate-upload', (req, res) => {
   res.json({
     ok: true,
     b2Configured: configured,
-    targetPrefix: `bookly/${safeFolder}/`,
+    safeFilename: check.safeFilename,
+    targetPrefix: check.targetPrefix,
+    contentType: check.contentType,
+    sizeBytes: check.sizeBytes,
     message: configured
       ? 'Fichier validé et prêt pour téléversement B2.'
       : 'Validation réussie. Renseignez les variables B2 côté serveur pour activer le téléversement direct.',
   });
+});
+
+// Public authoritative app version & mandatory update check (non-secret)
+app.get('/api/app/version', async (req, res) => {
+  const config = await fetchPublicAppReleaseConfig({
+    projectId: process.env.FIREBASE_PROJECT_ID,
+    databaseId: process.env.FIRESTORE_DATABASE_ID,
+  });
+  res.json(
+    buildServerVersionResponse({
+      config,
+      installedVersion: typeof req.query.version === 'string' ? req.query.version : null,
+      platform: typeof req.query.platform === 'string' ? req.query.platform : null,
+    }),
+  );
+});
+
+// Super Admin server-side validation for publishing/rolling back an APK release
+app.post('/api/app/validate-release', async (req, res) => {
+  const authHeader = String(req.headers.authorization || '');
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!bearer) {
+    res.status(401).json({ ok: false, error: 'Authentification Super Admin requise.' });
+    return;
+  }
+  try {
+    const identity = await verifyFirebaseIdToken(bearer, process.env.FIREBASE_PROJECT_ID || 'jittery-gauge-jdrm3');
+    if (!isVerifiedSuperAdminEmail(identity.email, identity.emailVerified)) {
+      res.status(403).json({ ok: false, error: 'Accès réservé au Super Administrateur vérifié.' });
+      return;
+    }
+  } catch (err) {
+    res.status(401).json({ ok: false, error: err instanceof Error ? err.message : 'Jeton invalide.' });
+    return;
+  }
+  const checked = validateReleasePayload((req.body ?? {}) as Record<string, unknown>);
+  if (!checked.ok) {
+    res.status(400).json({ ok: false, error: checked.error });
+    return;
+  }
+  res.json({ ok: true, release: checked.release, checkedAt: new Date().toISOString() });
 });
 
 // Check Stripe readiness for Phase 2 monetization (never exposes secrets)

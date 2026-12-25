@@ -25,6 +25,23 @@ import {
   isPresenceOnline,
 } from '../src/lib/booklyCallService.ts';
 import { parseIncomingCallActionFromUrl } from '../src/lib/nativePushBridge.ts';
+import {
+  compareSemver,
+  detectClientPlatform,
+  evaluateAppUpdateStatus,
+  isValidApkDownloadUrl,
+} from '../src/lib/appVersion.ts';
+import {
+  evaluateSalonCompleteness,
+  getRecoveryDaysRemaining,
+  isSalonPubliclyVisible,
+  isSalonRecoverable,
+} from '../src/lib/salonProfile.ts';
+import {
+  isValidSemverString,
+  validateMediaUploadMetadata,
+  validateReleasePayload,
+} from '../worker/appReleaseCheck.ts';
 import type { Booking, Salon, ServiceItem, StaffMember } from '../src/types/bookly.ts';
 
 function makeSalon(overrides: Partial<Salon> = {}): Salon {
@@ -569,4 +586,235 @@ test('parseIncomingCallActionFromUrl parses valid native Android intents and ign
   assert.equal(parseIncomingCallActionFromUrl('?booklyCallAction=accept&callId=bad!id'), null);
   assert.equal(parseIncomingCallActionFromUrl(''), null);
 });
+
+test('appVersion semver, APK URL validation, update evaluation, and platform detection behave safely', () => {
+  assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
+  assert.equal(compareSemver('1.0.0', '1.2.0'), -1);
+  assert.equal(compareSemver('v2.1.0', '1.9.9'), 1);
+  assert.equal(compareSemver('not-a-version', '1.0.0'), null);
+
+  assert.equal(
+    isValidApkDownloadUrl('https://github.com/org/bookly/releases/latest/download/bookly-latest.apk').ok,
+    true,
+  );
+  assert.equal(isValidApkDownloadUrl('http://github.com/org/bookly/releases/bookly.apk').ok, false);
+  assert.equal(isValidApkDownloadUrl('javascript:alert(1)').ok, false);
+  assert.equal(isValidApkDownloadUrl('https://localhost/bookly.apk').ok, false);
+  assert.equal(isValidApkDownloadUrl('https://127.0.0.1/bookly.apk').ok, false);
+  assert.equal(isValidApkDownloadUrl('https://192.168.1.10/bookly.apk').ok, false);
+
+  const cfg = {
+    latestVersion: '1.3.0',
+    minMandatoryVersion: '1.2.0',
+    recommendedVersion: '1.3.0',
+    blockingEnabled: true,
+  };
+  assert.equal(evaluateAppUpdateStatus('1.1.0', cfg).status, 'mandatory');
+  assert.equal(evaluateAppUpdateStatus('1.1.0', cfg).blockingActive, true);
+  assert.equal(evaluateAppUpdateStatus('1.2.0', cfg).status, 'recommended');
+  assert.equal(evaluateAppUpdateStatus('1.2.0', cfg).blockingActive, false);
+  assert.equal(evaluateAppUpdateStatus('1.3.0', cfg).status, 'up_to_date');
+  assert.equal(
+    evaluateAppUpdateStatus('1.0.0', { ...cfg, blockingEnabled: false }).blockingActive,
+    false,
+  );
+  // Rollback simulation: lowering minMandatoryVersion unblocks older clients
+  assert.equal(
+    evaluateAppUpdateStatus('1.0.0', { ...cfg, minMandatoryVersion: '1.0.0', blockingEnabled: true })
+      .blockingActive,
+    false,
+  );
+
+  assert.equal(detectClientPlatform('Mozilla/5.0 (Linux; Android 14; Pixel 8)'), 'android');
+  assert.equal(detectClientPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)'), 'ios');
+  assert.equal(detectClientPlatform('Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X)'), 'ios');
+  assert.equal(detectClientPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'desktop');
+});
+
+test('salonProfile completeness hides incomplete, inactive, deleted, and suspended salons and tracks recovery', () => {
+  const incomplete = makeSalon({ description: 'Trop court', galleryUrls: [], activeServiceCount: 0 });
+  const incompleteReport = evaluateSalonCompleteness(incomplete);
+  assert.equal(incompleteReport.isComplete, false);
+  assert.equal(isSalonPubliclyVisible(incomplete), false);
+
+  const complete = makeSalon({
+    description: 'Salon de coiffure moderne spécialisé en coupes, soins profonds et colorations naturelles.',
+    logoUrl: 'https://cdn.example.com/logo.jpg',
+    galleryUrls: ['https://cdn.example.com/g1.jpg', 'https://cdn.example.com/g2.jpg'],
+    address: '12 rue de la Paix',
+    city: 'Paris',
+    phone: '+33123456789',
+    activeServiceCount: 3,
+    profileComplete: true,
+    status: 'active',
+  });
+  assert.equal(evaluateSalonCompleteness(complete).isComplete, true);
+  assert.equal(isSalonPubliclyVisible(complete), true);
+  assert.equal(isSalonPubliclyVisible({ ...complete, status: 'inactive' }), false);
+  assert.equal(isSalonPubliclyVisible({ ...complete, status: 'suspended' }), false);
+  assert.equal(
+    isSalonPubliclyVisible({ ...complete, status: 'deleted', deletedAt: new Date().toISOString() }),
+    false,
+  );
+
+  const now = Date.now();
+  const futureDeadline = new Date(now + 10 * 24 * 60 * 60 * 1000).toISOString();
+  const pastDeadline = new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString();
+  assert.equal(isSalonRecoverable({ status: 'deleted', recoveryDeadline: futureDeadline }, now), true);
+  assert.equal(isSalonRecoverable({ status: 'deleted', recoveryDeadline: pastDeadline }, now), false);
+  assert.equal(isSalonRecoverable({ status: 'active', recoveryDeadline: futureDeadline }, now), false);
+  assert.ok(getRecoveryDaysRemaining({ recoveryDeadline: futureDeadline }, now) >= 9);
+  assert.equal(getRecoveryDaysRemaining({ recoveryDeadline: pastDeadline }, now), 0);
+});
+
+test('validateMediaUploadMetadata and validateReleasePayload block unsafe inputs', () => {
+  assert.equal(isValidSemverString('1.2.3'), true);
+  assert.equal(isValidSemverString('1.2'), false);
+
+  const okUpload = validateMediaUploadMetadata({
+    filename: 'coupe-ete.jpg',
+    contentType: 'image/jpeg',
+    sizeBytes: 240_000,
+    folder: 'galleries',
+    salonId: 'salon_42',
+  });
+  assert.equal(okUpload.ok, true);
+  if (okUpload.ok) {
+    assert.equal(okUpload.targetPrefix, 'bookly/galleries/salon_42/');
+  }
+
+  assert.equal(
+    validateMediaUploadMetadata({
+      filename: 'xss.svg',
+      contentType: 'image/svg+xml',
+      sizeBytes: 1200,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateMediaUploadMetadata({
+      filename: '../evil.jpg',
+      contentType: 'image/jpeg',
+      sizeBytes: 1200,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateMediaUploadMetadata({
+      filename: 'evil.exe',
+      contentType: 'image/jpeg',
+      sizeBytes: 1200,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateMediaUploadMetadata({
+      filename: 'huge.jpg',
+      contentType: 'image/jpeg',
+      sizeBytes: 20 * 1024 * 1024,
+    }).ok,
+    false,
+  );
+
+  assert.equal(
+    validateReleasePayload({
+      version: '1.2.0',
+      minMandatoryVersion: '1.1.0',
+      recommendedVersion: '1.2.0',
+      downloadUrl: 'https://github.com/org/bookly/releases/latest/download/bookly-latest.apk',
+      releaseNotes: 'Correctifs sécurité et stabilité.',
+      blockingEnabled: true,
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateReleasePayload({
+      version: '1.2.0',
+      minMandatoryVersion: '2.0.0',
+      recommendedVersion: '1.2.0',
+      downloadUrl: 'https://github.com/org/bookly/releases/bookly.apk',
+      blockingEnabled: true,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateReleasePayload({
+      version: '1.2.0',
+      minMandatoryVersion: '1.0.0',
+      recommendedVersion: '1.2.0',
+      downloadUrl: 'http://insecure.example/bookly.apk',
+      blockingEnabled: false,
+    }).ok,
+    false,
+  );
+});
+
+test('worker /api/app/version, /api/app/validate-release, and /api/media/validate-upload enforce security checks', async () => {
+  const versionResp = await worker.fetch(
+    new Request('https://bookly.test/api/app/version?version=0.9.0&platform=android'),
+    dummyEnv,
+  );
+  assert.equal(versionResp.status, 200);
+  const versionJson = (await versionResp.json()) as {
+    ok: boolean;
+    platform: string;
+    silentInstallSupported: boolean;
+    installedVersion: string;
+  };
+  assert.equal(versionJson.ok, true);
+  assert.equal(versionJson.platform, 'android');
+  assert.equal(versionJson.installedVersion, '0.9.0');
+  assert.equal(versionJson.silentInstallSupported, false);
+
+  const relNoAuth = await worker.fetch(
+    new Request('https://bookly.test/api/app/validate-release', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: '1.2.0',
+        minMandatoryVersion: '1.1.0',
+        recommendedVersion: '1.2.0',
+      }),
+    }),
+    dummyEnv,
+  );
+  assert.equal(relNoAuth.status, 401);
+
+  const svgUpload = await worker.fetch(
+    new Request('https://bookly.test/api/media/validate-upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: 'bad.svg', contentType: 'image/svg+xml', sizeBytes: 512 }),
+    }),
+    dummyEnv,
+  );
+  assert.equal(svgUpload.status, 400);
+
+  const travUpload = await worker.fetch(
+    new Request('https://bookly.test/api/media/validate-upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: '../bad.jpg', contentType: 'image/jpeg', sizeBytes: 512 }),
+    }),
+    dummyEnv,
+  );
+  assert.equal(travUpload.status, 400);
+
+  const okUpload = await worker.fetch(
+    new Request('https://bookly.test/api/media/validate-upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: 'portfolio.jpg',
+        contentType: 'image/jpeg',
+        sizeBytes: 120_000,
+        folder: 'galleries',
+        salonId: 'salon_1',
+      }),
+    }),
+    dummyEnv,
+  );
+  assert.equal(okUpload.status, 200);
+});
+
 

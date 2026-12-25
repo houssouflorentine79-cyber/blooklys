@@ -9,6 +9,13 @@ import {
   signEphemeralCallToken,
   verifyFirebaseIdToken,
 } from './firebaseJwt';
+import {
+  buildServerVersionResponse,
+  fetchPublicAppReleaseConfig,
+  isVerifiedSuperAdminEmail,
+  validateMediaUploadMetadata,
+  validateReleasePayload,
+} from './appReleaseCheck';
 
 export { BooklyCallRoom };
 
@@ -380,34 +387,11 @@ export default {
       const parsed = await readJsonSafe(request);
       if (!parsed.ok) return parsed.response;
 
-      const { filename, contentType, sizeBytes, folder } = parsed.data;
-      const allowedTypes = new Set([
-        'image/jpeg',
-        'image/png',
-        'image/webp',
-        'image/gif',
-        'video/mp4',
-        'video/webm',
-        'application/pdf',
-      ]);
-      const allowedFolders = new Set(['logos', 'galleries', 'posts', 'tickets', 'ads']);
-
-      if (typeof filename !== 'string' || !filename.trim() || filename.length > 180) {
-        return jsonResponse({ ok: false, error: 'Nom de fichier invalide.' }, 400);
-      }
-      if (typeof contentType !== 'string' || !allowedTypes.has(contentType)) {
-        return jsonResponse({ ok: false, error: 'Type de fichier non autorisé.' }, 400);
-      }
-      if (
-        typeof sizeBytes !== 'number' ||
-        !Number.isFinite(sizeBytes) ||
-        sizeBytes <= 0 ||
-        sizeBytes > 50 * 1024 * 1024
-      ) {
-        return jsonResponse({ ok: false, error: 'Taille maximale autorisée : 50 Mo.' }, 400);
+      const check = validateMediaUploadMetadata(parsed.data);
+      if (!check.ok) {
+        return jsonResponse({ ok: false, error: check.error }, 400);
       }
 
-      const safeFolder = typeof folder === 'string' && allowedFolders.has(folder) ? folder : 'galleries';
       const b2Configured = isB2Configured(env);
       const r2Configured = Boolean(env.BOOKLY_MEDIA);
 
@@ -415,12 +399,53 @@ export default {
         ok: true,
         b2Configured,
         r2Configured,
-        targetPrefix: `bookly/${safeFolder}/`,
+        safeFilename: check.safeFilename,
+        targetPrefix: check.targetPrefix,
+        contentType: check.contentType,
+        sizeBytes: check.sizeBytes,
         message:
           b2Configured || r2Configured
             ? 'Fichier validé et prêt pour téléversement sécurisé.'
             : 'Validation réussie. Configurez B2 ou activez le binding R2 côté serveur pour le stockage externe direct.',
       });
+    }
+
+    // Public authoritative app version & mandatory update check (non-secret)
+    if (pathname === '/api/app/version' && method === 'GET') {
+      const config = await fetchPublicAppReleaseConfig({
+        projectId: env.FIREBASE_PROJECT_ID,
+      });
+      return jsonResponse(
+        buildServerVersionResponse({
+          config,
+          installedVersion: url.searchParams.get('version'),
+          platform: url.searchParams.get('platform'),
+        }),
+      );
+    }
+
+    // Super Admin server-side validation for publishing/rolling back an APK release
+    if (pathname === '/api/app/validate-release' && method === 'POST') {
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearer) {
+        return jsonResponse({ ok: false, error: 'Authentification Super Admin requise.' }, 401);
+      }
+      try {
+        const identity = await verifyFirebaseIdToken(bearer, env.FIREBASE_PROJECT_ID || 'jittery-gauge-jdrm3');
+        if (!isVerifiedSuperAdminEmail(identity.email, identity.emailVerified)) {
+          return jsonResponse({ ok: false, error: 'Accès réservé au Super Administrateur vérifié.' }, 403);
+        }
+      } catch (err) {
+        return jsonResponse({ ok: false, error: err instanceof Error ? err.message : 'Jeton invalide.' }, 401);
+      }
+      const parsed = await readJsonSafe(request);
+      if (!parsed.ok) return parsed.response;
+      const checked = validateReleasePayload(parsed.data);
+      if (!checked.ok) {
+        return jsonResponse({ ok: false, error: checked.error }, 400);
+      }
+      return jsonResponse({ ok: true, release: checked.release, checkedAt: new Date().toISOString() });
     }
 
     // Check Stripe readiness for Phase 2 monetization (never exposes secrets)

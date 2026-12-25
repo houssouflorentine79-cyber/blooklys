@@ -3,6 +3,7 @@ import { BadgeCheck, Heart, MapPin, Search, Star, Store } from 'lucide-react';
 import { BOOKLY_ASSETS, type Advertisement, type AppView, type Salon, type UserProfile } from '../types/bookly';
 import { AdSlot } from '../components/AdSlot';
 import { safeUrl } from '../lib/firebase';
+import { isSalonPubliclyVisible } from '../lib/salonProfile';
 import { useI18n } from '../lib/i18n';
 
 interface DiscoverPageProps {
@@ -32,7 +33,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
   const cities = useMemo(() => {
     const set = new Set<string>();
     salons.forEach((s) => {
-      if (s.status !== 'suspended' && s.city?.trim()) set.add(s.city.trim());
+      if (isSalonPubliclyVisible(s) && s.city?.trim()) set.add(s.city.trim());
     });
     return ['Toutes', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'))];
   }, [salons]);
@@ -42,7 +43,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = salons.filter((s) => {
-      if (s.status === 'suspended') return false;
+      if (!isSalonPubliclyVisible(s)) return false;
       if (onlyFavorites && !favoriteIds.includes(s.id)) return false;
       const matchesCity = cityFilter === 'Toutes' || s.city.trim().toLowerCase() === cityFilter.toLowerCase();
       const matchesCat = category === 'Tous' || (s.categories || []).some((c) => c.toLowerCase().includes(category.toLowerCase()));

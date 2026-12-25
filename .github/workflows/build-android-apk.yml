@@ -1,0 +1,187 @@
+name: Build & Release Signed Android APK
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version semantique (ex: 1.0.0)'
+        required: true
+        type: string
+      release_notes:
+        description: 'Notes de mise a jour pour GitHub Releases'
+        required: false
+        type: string
+        default: 'Nouvelle version Bookly Android.'
+      mark_latest:
+        description: 'Publier aussi sous le lien stable bookly-latest.apk'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    env:
+      JAVA_VERSION: '17'
+      NODE_VERSION: '22'
+      KEYSTORE_PATH: ${{ runner.temp }}/bookly-release.keystore
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version & versionCode
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_VERSION="${{ github.event.inputs.version }}"
+            NOTES="${{ github.event.inputs.release_notes }}"
+            MARK_LATEST="${{ github.event.inputs.mark_latest }}"
+          else
+            RAW_VERSION="${GITHUB_REF_NAME#v}"
+            NOTES="Publication automatique depuis le tag ${GITHUB_REF_NAME}."
+            MARK_LATEST="true"
+          fi
+          CLEAN_VERSION="${RAW_VERSION#v}"
+          if ! echo "$CLEAN_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Format de version invalide ($CLEAN_VERSION). Attendu : X.Y.Z"
+            exit 1
+          fi
+          MAJOR=$(echo "$CLEAN_VERSION" | cut -d. -f1)
+          MINOR=$(echo "$CLEAN_VERSION" | cut -d. -f2)
+          PATCH=$(echo "$CLEAN_VERSION" | cut -d. -f3)
+          VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          echo "version=$CLEAN_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$CLEAN_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "mark_latest=$MARK_LATEST" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<EOF"
+            echo "$NOTES"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Setup Java (JDK 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install web dependencies & verify existing app
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Inject app version into web bundle metadata
+        run: |
+          node -e "
+            const fs = require('fs');
+            const p = 'dist/index.html';
+            let html = fs.readFileSync(p, 'utf8');
+            const tag = '<script>window.__BOOKLY_APP_VERSION__ = \"${{ steps.meta.outputs.version }}\";</script>';
+            html = html.replace('</head>', tag + '</head>');
+            fs.writeFileSync(p, html);
+          "
+
+      - name: Initialize & sync Capacitor Android project
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Gradle versionName, versionCode & secure signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Secrets de signature Android manquants (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          node -e "
+            const fs = require('fs');
+            const gradlePath = 'android/app/build.gradle';
+            let content = fs.readFileSync(gradlePath, 'utf8');
+            content = content.replace(/versionCode\s+\d+/, 'versionCode ${{ steps.meta.outputs.version_code }}');
+            content = content.replace(/versionName\s+\"[^\"]+\"/, 'versionName \"${{ steps.meta.outputs.version }}\"');
+            const signingBlock = \`
+    signingConfigs {
+        release {
+            storeFile file(System.getenv('KEYSTORE_PATH') ?: '')
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: ''
+            keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: ''
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: ''
+        }
+    }\`;
+            if (!content.includes('signingConfigs {')) {
+              content = content.replace(/buildTypes\s*\{/, signingBlock + '\n    buildTypes {');
+            }
+            content = content.replace(
+              /release\s*\{/,
+              'release {\n            signingConfig signingConfigs.release'
+            );
+            fs.writeFileSync(gradlePath, content);
+          "
+
+      - name: Build signed release APK
+        working-directory: android
+        env:
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK signature & compute SHA-256 checksum
+        run: |
+          APK_IN="android/app/build/outputs/apk/release/app-release.apk"
+          VERSIONED_APK="bookly-v${{ steps.meta.outputs.version }}.apk"
+          cp "$APK_IN" "$VERSIONED_APK"
+          cp "$APK_IN" "bookly-latest.apk"
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/apksigner" verify --verbose "$VERSIONED_APK"
+          sha256sum "$VERSIONED_APK" > "${VERSIONED_APK}.sha256"
+          cat "${VERSIONED_APK}.sha256"
+
+      - name: Remove temporary signing keystore
+        if: always()
+        run: rm -f "$KEYSTORE_PATH"
+
+      - name: Publish versioned GitHub Release (preserves previous versions)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: BOOKLY Android ${{ steps.meta.outputs.tag }}
+          body: |
+            ${{ steps.meta.outputs.notes }}
+
+            - **Version** : `${{ steps.meta.outputs.version }}` (`versionCode ${{ steps.meta.outputs.version_code }}`)
+            - **Lien stable** : `releases/latest/download/bookly-latest.apk`
+            - **Signature** : APK signe et verifie via `apksigner`
+          make_latest: ${{ steps.meta.outputs.mark_latest }}
+          files: |
+            bookly-v${{ steps.meta.outputs.version }}.apk
+            bookly-v${{ steps.meta.outputs.version }}.apk.sha256
+            bookly-latest.apk

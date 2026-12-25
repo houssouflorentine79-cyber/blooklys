@@ -42,6 +42,16 @@ import { SalonDashboard } from './pages/SalonDashboard';
 import { SuperAdminDashboard } from './pages/SuperAdminDashboard';
 import { AboutPage, ContactPage } from './pages/AboutContactPages';
 import { BooklyCallProvider } from './components/BooklyCallManager';
+import { DownloadAppModal } from './components/DownloadAppModal';
+import { ForceUpdateScreen } from './components/ForceUpdateScreen';
+import {
+  DEFAULT_APP_RELEASE_CONFIG,
+  evaluateAppUpdateStatus,
+  getInstalledAppVersion,
+  isRunningInNativeAndroidApp,
+  type AppReleaseConfig,
+} from './lib/appVersion';
+import { isSalonPubliclyVisible } from './lib/salonProfile';
 
 class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError: boolean; message: string }> {
   constructor(props: { children: React.ReactNode }) {
@@ -83,6 +93,10 @@ function BooklyApp() {
   const [ads, setAds] = useState<Advertisement[]>([]);
   const [platformConfig, setPlatformConfig] = useState<PlatformConfig>(DEFAULT_PLATFORM_CONFIG);
   const [integrationsConfig, setIntegrationsConfig] = useState<IntegrationsConfig>(DEFAULT_INTEGRATIONS_CONFIG);
+  const [releaseConfig, setReleaseConfig] = useState<AppReleaseConfig>(DEFAULT_APP_RELEASE_CONFIG);
+  const [installedVersion] = useState<string>(() => getInstalledAppVersion());
+  const [checkingVersion, setCheckingVersion] = useState(false);
+  const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [clientBookings, setClientBookings] = useState<Booking[]>([]);
   const [salonBookings, setSalonBookings] = useState<Booking[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -93,6 +107,34 @@ function BooklyApp() {
     setToast(msg);
     setTimeout(() => setToast(null), 4000);
   }, []);
+
+  const checkServerAppVersion = useCallback(async () => {
+    setCheckingVersion(true);
+    try {
+      const platform = isRunningInNativeAndroidApp() ? 'android' : 'web';
+      const res = await fetch(
+        `/api/app/version?version=${encodeURIComponent(installedVersion)}&platform=${platform}`,
+      );
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.ok) {
+          setReleaseConfig({
+            latestVersion: data.latestVersion || DEFAULT_APP_RELEASE_CONFIG.latestVersion,
+            minMandatoryVersion: data.minMandatoryVersion || DEFAULT_APP_RELEASE_CONFIG.minMandatoryVersion,
+            recommendedVersion: data.recommendedVersion || DEFAULT_APP_RELEASE_CONFIG.recommendedVersion,
+            downloadUrl: typeof data.downloadUrl === 'string' ? data.downloadUrl : '',
+            releaseNotes: data.releaseNotes || DEFAULT_APP_RELEASE_CONFIG.releaseNotes,
+            blockingEnabled: Boolean(data.blockingEnabled),
+            updatedAt: data.checkedAt,
+          });
+        }
+      }
+    } catch {
+      // Fallback safely to cached/Firestore release config
+    } finally {
+      setCheckingVersion(false);
+    }
+  }, [installedVersion]);
 
   // Boot connection test & URL deep-link `?salon=<id>`
   useEffect(() => {
@@ -107,9 +149,10 @@ function BooklyApp() {
   // Load public catalog (salons, active ads, platform phase config)
   const loadPublicData = useCallback(async () => {
     try {
-      const [cfgSnap, intSnap, salSnap, adsSnap] = await Promise.all([
+      const [cfgSnap, intSnap, relSnap, salSnap, adsSnap] = await Promise.all([
         getDoc(doc(db, 'config', 'platform')).catch(() => null),
         getDoc(doc(db, 'config', 'integrations')).catch(() => null),
+        getDoc(doc(db, 'config', 'appRelease')).catch(() => null),
         getDocs(query(collection(db, 'salons'), where('status', 'in', ['active', 'trial']), limit(50))).catch(() => null),
         getDocs(query(collection(db, 'ads'), where('active', '==', true), limit(30))).catch(() => null),
       ]);
@@ -118,6 +161,9 @@ function BooklyApp() {
       }
       if (intSnap && intSnap.exists()) {
         setIntegrationsConfig({ ...DEFAULT_INTEGRATIONS_CONFIG, ...(intSnap.data() as IntegrationsConfig) });
+      }
+      if (relSnap && relSnap.exists()) {
+        setReleaseConfig({ ...DEFAULT_APP_RELEASE_CONFIG, ...(relSnap.data() as Partial<AppReleaseConfig>) });
       }
       if (salSnap) {
         setSalons(salSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Salon, 'id'>) })));
@@ -146,7 +192,8 @@ function BooklyApp() {
 
   useEffect(() => {
     loadPublicData();
-  }, [loadPublicData]);
+    checkServerAppVersion();
+  }, [loadPublicData, checkServerAppVersion]);
 
   // Firebase Auth readiness gate + user profile bootstrap
   useEffect(() => {
@@ -326,12 +373,27 @@ function BooklyApp() {
     showToast(nextIds.includes(salonId) ? 'Salon ajouté à vos favoris.' : 'Salon retiré de vos favoris.');
   };
 
+  const updateEval = evaluateAppUpdateStatus(installedVersion, releaseConfig);
+  const mustBlockForUpdate = updateEval.blockingActive && !isAdmin;
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#0B0714] flex flex-col items-center justify-center gap-4">
         <BooklyLogo variant="light" size="lg" />
         <p className="text-xs text-white/60">Chargement de Bookly...</p>
       </div>
+    );
+  }
+
+  // Mandatory update screen (never locks out verified Super Admin so rollback is always accessible)
+  if (mustBlockForUpdate) {
+    return (
+      <ForceUpdateScreen
+        installedVersion={installedVersion}
+        releaseConfig={releaseConfig}
+        checking={checkingVersion}
+        onRetryCheck={checkServerAppVersion}
+      />
     );
   }
 
@@ -419,6 +481,7 @@ function BooklyApp() {
           ads={ads}
           platformConfig={platformConfig}
           integrationsConfig={integrationsConfig}
+          releaseConfig={releaseConfig}
           onNavigate={navigate}
           onRefreshAll={handleRefreshAll}
         />
@@ -441,6 +504,7 @@ function BooklyApp() {
         onNavigate={navigate}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
+        onOpenDownload={() => setDownloadModalOpen(true)}
       />
 
       {authError && (
@@ -475,7 +539,7 @@ function BooklyApp() {
           />
         )}
         {view.page === 'salon' &&
-          (activeSalon ? (
+          (activeSalon && (isSalonPubliclyVisible(activeSalon) || isAdmin || (user && activeSalon.ownerId === user.uid)) ? (
             <SalonProfilePage
               salon={activeSalon}
               ads={ads}
@@ -514,6 +578,11 @@ function BooklyApp() {
       />
       <PublicFooter onNavigate={navigate} />
       <IntegrationsHeadManager config={integrationsConfig} isPublicRoute />
+      <DownloadAppModal
+        open={downloadModalOpen}
+        onClose={() => setDownloadModalOpen(false)}
+        releaseConfig={releaseConfig}
+      />
       <OfflineIndicator />
 
       {toast && (

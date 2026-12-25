@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { LogOut, Menu, X, User as UserIcon, Store, Shield, Globe } from 'lucide-react';
 import { BooklyLogo } from './BooklyLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { DownloadAppButton } from './DownloadAppModal';
 import { useI18n, type Lang } from '../lib/i18n';
 import { safeUrl } from '../lib/firebase';
 import type { AppView, UserProfile } from '../types/bookly';
@@ -15,6 +16,7 @@ interface PublicHeaderProps {
   onNavigate: (view: AppView) => void;
   onSignIn: () => void;
   onSignOut: () => void;
+  onOpenDownload?: () => void;
 }
 
 export const PublicHeader: React.FC<PublicHeaderProps> = ({
@@ -26,6 +28,7 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
   onNavigate,
   onSignIn,
   onSignOut,
+  onOpenDownload,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -85,8 +88,13 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
           ))}
         </nav>
 
-        {/* Zone 3: Language switch + Single primary action / Account trigger */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        {/* Zone 3: Download App + Language switch + Account trigger */}
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenDownload && (
+            <div className="hidden sm:block">
+              <DownloadAppButton tone={isDark ? 'dark' : 'light'} onClick={onOpenDownload} compact />
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setLang(lang === 'fr' ? 'en' : lang === 'en' ? 'es' : 'fr')}
@@ -219,7 +227,16 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
               {item.label}
             </button>
           ))}
-          <div className="pt-2">
+          <div className="pt-2 flex flex-wrap items-center gap-2">
+            {onOpenDownload && (
+              <DownloadAppButton
+                tone={isDark ? 'dark' : 'light'}
+                onClick={() => {
+                  setMobileOpen(false);
+                  onOpenDownload();
+                }}
+              />
+            )}
             <PWAInstallButton tone={isDark ? 'dark' : 'light'} />
           </div>
         </div>

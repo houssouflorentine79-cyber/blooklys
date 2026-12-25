@@ -16,6 +16,7 @@ import { BOOKLY_ASSETS, type Advertisement, type AppView, type PlatformConfig, t
 import { BooklyLogo } from '../components/BooklyLogo';
 import { AdSlot } from '../components/AdSlot';
 import { safeUrl } from '../lib/firebase';
+import { isSalonPubliclyVisible } from '../lib/salonProfile';
 import { useI18n } from '../lib/i18n';
 
 interface HomePageProps {
@@ -37,7 +38,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 }) => {
   const { t } = useI18n();
   const featured = [...salons]
-    .filter((s) => s.status !== 'suspended')
+    .filter((s) => isSalonPubliclyVisible(s))
     .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (b.reviewCount ?? 0) - (a.reviewCount ?? 0))
     .slice(0, 3);
   const [quickBookOpen, setQuickBookOpen] = useState(false);
@@ -45,7 +46,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const bookableSalons = salons.filter(
     (s) =>
-      s.status !== 'suspended' &&
+      isSalonPubliclyVisible(s) &&
       (!quickCity.trim() ||
         s.name.toLowerCase().includes(quickCity.trim().toLowerCase()) ||
         s.city.toLowerCase().includes(quickCity.trim().toLowerCase())),

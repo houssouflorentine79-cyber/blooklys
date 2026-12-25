@@ -72,6 +72,17 @@ import { AdSlot } from '../components/AdSlot';
 import { Phase2Popup } from '../components/Phase2Popup';
 import { BooklyCallPanel, type CallContactOption } from '../components/BooklyCallPanel';
 import { useBooklyCall } from '../components/BooklyCallManager';
+import {
+  SalonCompletenessBanner,
+  SalonGalleryManager,
+  SalonHoursEditor,
+  SalonLifecycleSection,
+} from '../components/SalonLifecycleControls';
+import {
+  DEFAULT_SALON_RECOVERY_DAYS,
+  evaluateSalonCompleteness,
+} from '../lib/salonProfile';
+import type { DayHours } from '../types/bookly';
 
 interface SalonDashboardProps {
   user: UserProfile;
@@ -159,6 +170,10 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
   const [editDesc, setEditDesc] = useState(salon?.description || '');
   const [editLogoUrl, setEditLogoUrl] = useState(salon?.logoUrl || '');
   const [editCoverUrl, setEditCoverUrl] = useState(salon?.coverUrl || '');
+  const [editGalleryUrls, setEditGalleryUrls] = useState<string[]>(salon?.galleryUrls || []);
+  const [editHours, setEditHours] = useState<DayHours[]>(
+    salon?.hours && salon.hours.length > 0 ? salon.hours : DEFAULT_HOURS,
+  );
   const [editCancelHours, setEditCancelHours] = useState(String(salon?.cancellationHoursBefore ?? 2));
   const [editAllowMod, setEditAllowMod] = useState(salon?.allowModification !== false);
   const [editPrepBuffer, setEditPrepBuffer] = useState(String(salon?.prepBufferMin ?? 0));
@@ -180,6 +195,8 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
     setEditDesc(salon.description || '');
     setEditLogoUrl(salon.logoUrl || '');
     setEditCoverUrl(salon.coverUrl || '');
+    setEditGalleryUrls(salon.galleryUrls || []);
+    setEditHours(salon.hours && salon.hours.length > 0 ? salon.hours : DEFAULT_HOURS);
     setEditCancelHours(String(salon.cancellationHoursBefore ?? 2));
     setEditAllowMod(salon.allowModification !== false);
     setEditPrepBuffer(String(salon.prepBufferMin ?? 0));
@@ -318,11 +335,14 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
         description: newTagline.trim().slice(0, 1200),
         coverUrl: BOOKLY_ASSETS.salonElegance,
         categories: ['Coupe', 'Brushing', 'Soins'],
+        galleryUrls: [],
         hours: DEFAULT_HOURS,
         closedDates: [],
         ownerId: user.uid,
         status: 'active',
         verified: false,
+        profileComplete: false,
+        activeServiceCount: 0,
         subscriptionStatus: platformConfig.phase === 1 ? 'free_phase1' : 'trial',
         rating: 0,
         reviewCount: 0,
@@ -446,7 +466,15 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
       active: true,
     };
     const ref = await addDoc(collection(db, 'salons', salon.id, 'services'), payload);
-    setServices((prev) => [...prev, { id: ref.id, ...payload }]);
+    const nextServices = [...services, { id: ref.id, ...payload }];
+    setServices(nextServices);
+    const activeCount = nextServices.filter((s) => s.active !== false).length;
+    const completeness = evaluateSalonCompleteness(salon, activeCount);
+    await updateDoc(doc(db, 'salons', salon.id), {
+      activeServiceCount: activeCount,
+      profileComplete: completeness.isComplete,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
     setSrvName('');
     setSrvPhoto('');
   };
@@ -454,12 +482,28 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
   const handleToggleServiceActive = async (srv: ServiceItem) => {
     const next = srv.active === false;
     await updateDoc(doc(db, 'salons', salon.id, 'services', srv.id), { active: next });
-    setServices((prev) => prev.map((s) => (s.id === srv.id ? { ...s, active: next } : s)));
+    const nextServices = services.map((s) => (s.id === srv.id ? { ...s, active: next } : s));
+    setServices(nextServices);
+    const activeCount = nextServices.filter((s) => s.active !== false).length;
+    const completeness = evaluateSalonCompleteness(salon, activeCount);
+    await updateDoc(doc(db, 'salons', salon.id), {
+      activeServiceCount: activeCount,
+      profileComplete: completeness.isComplete,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
   };
 
   const handleDeleteService = async (id: string) => {
     await deleteDoc(doc(db, 'salons', salon.id, 'services', id));
-    setServices((prev) => prev.filter((s) => s.id !== id));
+    const nextServices = services.filter((s) => s.id !== id);
+    setServices(nextServices);
+    const activeCount = nextServices.filter((s) => s.active !== false).length;
+    const completeness = evaluateSalonCompleteness(salon, activeCount);
+    await updateDoc(doc(db, 'salons', salon.id), {
+      activeServiceCount: activeCount,
+      profileComplete: completeness.isComplete,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
   };
 
   const handleAddStaff = async (e: React.FormEvent) => {
@@ -529,7 +573,13 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
     e.preventDefault();
     setSettingsSaved(false);
     setMediaError(null);
-    await updateDoc(doc(db, 'salons', salon.id), {
+    const cleanedGallery = editGalleryUrls
+      .map((u) => safeUrl(u))
+      .filter((u): u is string => Boolean(u))
+      .slice(0, 30);
+    const activeCount = services.filter((s) => s.active !== false).length;
+    const draftSalon: Partial<Salon> = {
+      ...salon,
       name: editName.trim().slice(0, 120),
       city: editCity.trim().slice(0, 100),
       address: editAddr.trim().slice(0, 240),
@@ -537,6 +587,22 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
       description: editDesc.trim().slice(0, 1200),
       logoUrl: safeUrl(editLogoUrl) || '',
       coverUrl: safeUrl(editCoverUrl) || '',
+      galleryUrls: cleanedGallery,
+      hours: editHours,
+    };
+    const completeness = evaluateSalonCompleteness(draftSalon, activeCount);
+    await updateDoc(doc(db, 'salons', salon.id), {
+      name: draftSalon.name,
+      city: draftSalon.city,
+      address: draftSalon.address,
+      phone: draftSalon.phone,
+      description: draftSalon.description,
+      logoUrl: draftSalon.logoUrl,
+      coverUrl: draftSalon.coverUrl,
+      galleryUrls: cleanedGallery,
+      hours: editHours,
+      activeServiceCount: activeCount,
+      profileComplete: completeness.isComplete,
       cancellationHoursBefore: Math.max(0, Math.min(168, Number(editCancelHours) || 0)),
       allowModification: editAllowMod,
       prepBufferMin: Math.max(0, Math.min(60, Number(editPrepBuffer) || 0)),
@@ -551,6 +617,42 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
       updatedAt: new Date().toISOString(),
     });
     setSettingsSaved(true);
+    onSalonCreatedOrUpdated();
+  };
+
+  const handleDeactivateToggle = async (nextStatus: 'active' | 'inactive') => {
+    const now = new Date().toISOString();
+    await updateDoc(doc(db, 'salons', salon.id), {
+      status: nextStatus,
+      deactivatedAt: nextStatus === 'inactive' ? now : '',
+      updatedAt: now,
+    });
+    onSalonCreatedOrUpdated();
+  };
+
+  const handleSoftDeleteSalon = async (reason: string, deadlineIso: string) => {
+    const now = new Date().toISOString();
+    await updateDoc(doc(db, 'salons', salon.id), {
+      status: 'deleted',
+      deletedAt: now,
+      deletedBy: user.uid,
+      recoveryDeadline: deadlineIso,
+      deletionReason: reason,
+      updatedAt: now,
+    });
+    onSalonCreatedOrUpdated();
+  };
+
+  const handleRecoverSalon = async () => {
+    const now = new Date().toISOString();
+    await updateDoc(doc(db, 'salons', salon.id), {
+      status: 'active',
+      deletedAt: '',
+      deletedBy: '',
+      recoveryDeadline: '',
+      deletionReason: '',
+      updatedAt: now,
+    });
     onSalonCreatedOrUpdated();
   };
 
@@ -1303,8 +1405,25 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
         )}
 
         {tab === 'settings' && (
+          <div className="space-y-6">
           <form onSubmit={handleSaveSettings} className="rounded-2xl bg-white border border-[#E8E5F2] p-6 space-y-5 max-w-2xl">
             <h2 className="font-display font-bold text-lg text-[#120D1F]">Modifier le profil public & photos</h2>
+
+            <SalonCompletenessBanner
+              salon={salon}
+              activeServiceCount={services.filter((s) => s.active !== false).length}
+              draftOverride={{
+                name: editName,
+                city: editCity,
+                address: editAddr,
+                phone: editPhone,
+                description: editDesc,
+                logoUrl: editLogoUrl,
+                coverUrl: editCoverUrl,
+                galleryUrls: editGalleryUrls,
+                hours: editHours,
+              }}
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="flex items-center gap-3.5 rounded-2xl bg-[#F7F6FB] border border-[#E8E5F2] p-3.5">
@@ -1359,9 +1478,21 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
               </div>
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Description</label>
-              <textarea rows={3} value={editDesc} onChange={(e) => setEditDesc(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm" />
+              <label className="block text-xs font-semibold mb-1">
+                Description détaillée * <span className="text-[#6B6182] font-normal">(min. 30 caractères)</span>
+              </label>
+              <textarea rows={3} value={editDesc} onChange={(e) => setEditDesc(e.target.value)} placeholder="Présentez votre savoir-faire, vos spécialités, votre ambiance..." className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm" />
             </div>
+
+            <SalonGalleryManager
+              salonId={salon.id}
+              galleryUrls={editGalleryUrls}
+              coverUrl={editCoverUrl}
+              onChange={setEditGalleryUrls}
+              onSetCover={(url) => setEditCoverUrl(url)}
+            />
+
+            <SalonHoursEditor hours={editHours} onChange={setEditHours} />
 
             <div className="pt-4 border-t border-[#E8E5F2] space-y-3">
               <h3 className="font-display font-bold text-sm text-[#120D1F]">Règles de réservation & annulation</h3>
@@ -1428,6 +1559,16 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
               Enregistrer les modifications
             </button>
           </form>
+
+          <SalonLifecycleSection
+            salon={salon}
+            recoveryDays={platformConfig.salonRecoveryDays ?? DEFAULT_SALON_RECOVERY_DAYS}
+            actorUid={user.uid}
+            onDeactivateToggle={handleDeactivateToggle}
+            onSoftDelete={handleSoftDeleteSalon}
+            onRecover={handleRecoverSalon}
+          />
+          </div>
         )}
 
         {tab === 'calls' && (

@@ -42,6 +42,8 @@ import {
   Headphones,
   KeyRound,
   RefreshCw,
+  RotateCcw,
+  Smartphone,
   Zap,
 } from 'lucide-react';
 import { db, getAppCheckStatus, testConnection } from '../lib/firebase';
@@ -75,7 +77,10 @@ import type {
 import { BooklyLogo } from '../components/BooklyLogo';
 import { BooklyVoicePanel } from '../components/BooklyVoicePanel';
 import { BooklyCallPanel, type CallContactOption } from '../components/BooklyCallPanel';
+import { AdminReleaseManager } from '../components/AdminReleaseManager';
 import { clearAdErrorLogs, getAdErrorLogs, type AdErrorLogEntry } from '../components/HilltopBanner';
+import type { AppReleaseConfig } from '../lib/appVersion';
+import { evaluateSalonCompleteness, getRecoveryDaysRemaining } from '../lib/salonProfile';
 
 interface SuperAdminDashboardProps {
   admin: UserProfile;
@@ -83,6 +88,7 @@ interface SuperAdminDashboardProps {
   ads: Advertisement[];
   platformConfig: PlatformConfig;
   integrationsConfig: IntegrationsConfig;
+  releaseConfig: AppReleaseConfig;
   onNavigate: (view: AppView) => void;
   onRefreshAll: () => void;
 }
@@ -115,6 +121,7 @@ type AdminTab =
   | 'integrations'
   | 'payments'
   | 'phases'
+  | 'releases'
   | 'activity'
   | 'config';
 
@@ -132,6 +139,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   ads,
   platformConfig,
   integrationsConfig,
+  releaseConfig,
   onNavigate,
   onRefreshAll,
 }) => {
@@ -966,6 +974,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     { id: 'integrations', label: 'Codes & Intégrations', icon: <Code2 className="w-4 h-4" /> },
     { id: 'payments', label: 'Paiements', icon: <CreditCard className="w-4 h-4" /> },
     { id: 'phases', label: 'Phases 1 & 2', icon: <TrendingUp className="w-4 h-4" /> },
+    { id: 'releases', label: 'Versions APK', icon: <Smartphone className="w-4 h-4" /> },
     { id: 'activity', label: 'Activité', icon: <Activity className="w-4 h-4" /> },
     { id: 'config', label: 'Stockage & API', icon: <Settings className="w-4 h-4" /> },
   ];
@@ -1137,7 +1146,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                           {s.verified && <BadgeCheck className="w-4 h-4 text-[#7C3AED]" />}
                         </div>
                         <p className="text-xs text-[#5E5475] font-mono tabular-nums mt-0.5">
-                          {s.city} · {a.total} RDV · {a.revenue.toFixed(0)} € · {s.status}
+                          {s.city} · {a.total} RDV · {a.revenue.toFixed(0)} € · {s.status} ·{' '}
+                          {(() => {
+                            const rep = evaluateSalonCompleteness(s);
+                            return rep.isComplete
+                              ? 'Profil complet'
+                              : `Incomplet (${rep.completedCount}/${rep.totalCount})`;
+                          })()}
+                          {s.status === 'deleted' && s.recoveryDeadline
+                            ? ` · Récupérable (${getRecoveryDaysRemaining(s)} j)`
+                            : ''}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -1148,6 +1166,32 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         >
                           {isOpen ? 'Masquer analytics' : 'Voir analytics'}
                         </button>
+                        {s.status === 'deleted' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await updateDoc(doc(db, 'salons', s.id), {
+                                status: 'active',
+                                deletedAt: '',
+                                deletedBy: '',
+                                recoveryDeadline: '',
+                                deletionReason: '',
+                                updatedAt: new Date().toISOString(),
+                              });
+                              await logAdminAction(
+                                admin.uid,
+                                admin.email,
+                                'salon_restored',
+                                `Salon restauré depuis la corbeille : ${s.name}`,
+                              );
+                              onRefreshAll();
+                            }}
+                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Restaurer</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleToggleVerifySalon(s)}
@@ -1155,15 +1199,17 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         >
                           {s.verified ? 'Retirer badge' : 'Vérifier'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleSalonStatus(s)}
-                          className={`rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                            s.status === 'suspended' ? 'bg-emerald-600 text-white' : 'bg-rose-50 text-rose-700'
-                          }`}
-                        >
-                          {s.status === 'suspended' ? 'Réactiver' : 'Suspendre'}
-                        </button>
+                        {s.status !== 'deleted' && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSalonStatus(s)}
+                            className={`rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                              s.status === 'suspended' ? 'bg-emerald-600 text-white' : 'bg-rose-50 text-rose-700'
+                            }`}
+                          >
+                            {s.status === 'suspended' ? 'Réactiver' : 'Suspendre'}
+                          </button>
+                        )}
                         {confirmDeleteSalonId === s.id ? (
                           <div className="inline-flex items-center gap-1.5">
                             <button
@@ -1825,6 +1871,15 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               ))
             )}
           </div>
+        )}
+
+        {tab === 'releases' && (
+          <AdminReleaseManager
+            admin={admin}
+            releaseConfig={releaseConfig}
+            platformConfig={platformConfig}
+            onRefreshAll={onRefreshAll}
+          />
         )}
 
         {tab === 'activity' && (
