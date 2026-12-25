@@ -51,7 +51,11 @@ service cloud.firestore {
 
     function isValidUser(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'loyaltyPoints']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'photoURL', 'role', 'salonId', 'loyaltyPoints', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'phone', 'photoURL', 'role', 'salonId', 'loyaltyPoints',
+          'favoriteSalonIds', 'voiceConsent', 'voiceReminderEnabled', 'pushNotificationsEnabled',
+          'preferredLanguage', 'humanEscalationRequested', 'createdAt', 'updatedAt'
+        ]) &&
         data.uid == userId &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
@@ -59,6 +63,12 @@ service cloud.firestore {
         (!('photoURL' in data) || isValidUrl(data.photoURL)) &&
         data.role in ['client', 'salon_owner', 'employee', 'super_admin'] &&
         (!('salonId' in data) || (data.salonId is string && data.salonId.size() <= 128)) &&
+        (!('favoriteSalonIds' in data) || (data.favoriteSalonIds is list && data.favoriteSalonIds.size() <= 50)) &&
+        (!('voiceConsent' in data) || data.voiceConsent is bool) &&
+        (!('voiceReminderEnabled' in data) || data.voiceReminderEnabled is bool) &&
+        (!('pushNotificationsEnabled' in data) || data.pushNotificationsEnabled is bool) &&
+        (!('preferredLanguage' in data) || data.preferredLanguage in ['fr', 'en', 'es']) &&
+        (!('humanEscalationRequested' in data) || data.humanEscalationRequested is bool) &&
         data.loyaltyPoints is number && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000;
     }
 
@@ -80,6 +90,11 @@ service cloud.firestore {
         (!('categories' in data) || (data.categories is list && data.categories.size() <= 12)) &&
         (!('galleryUrls' in data) || (data.galleryUrls is list && data.galleryUrls.size() <= 30)) &&
         (!('closedDates' in data) || (data.closedDates is list && data.closedDates.size() <= 60)) &&
+        (!('cancellationHoursBefore' in data) || (data.cancellationHoursBefore is number && data.cancellationHoursBefore >= 0 && data.cancellationHoursBefore <= 168)) &&
+        (!('allowModification' in data) || data.allowModification is bool) &&
+        (!('prepBufferMin' in data) || (data.prepBufferMin is number && data.prepBufferMin >= 0 && data.prepBufferMin <= 60)) &&
+        (!('delayMinutes' in data) || (data.delayMinutes is number && data.delayMinutes >= 0 && data.delayMinutes <= 240)) &&
+        (!('delayMessage' in data) || (data.delayMessage is string && data.delayMessage.size() <= 300)) &&
         (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
         (!('reviewCount' in data) || (data.reviewCount is number && data.reviewCount >= 0));
     }
@@ -91,6 +106,9 @@ service cloud.firestore {
         data.priceEur is number && data.priceEur >= 0 && data.priceEur <= 10000 &&
         data.durationMin is number && data.durationMin >= 5 && data.durationMin <= 600 &&
         data.active is bool &&
+        (!('photoUrl' in data) || isValidUrl(data.photoUrl)) &&
+        (!('prepBufferMin' in data) || (data.prepBufferMin is number && data.prepBufferMin >= 0 && data.prepBufferMin <= 60)) &&
+        (!('staffIds' in data) || (data.staffIds is list && data.staffIds.size() <= 30)) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 400));
     }
 
@@ -102,7 +120,12 @@ service cloud.firestore {
         (!('photoUrl' in data) || isValidUrl(data.photoUrl)) &&
         (!('specialties' in data) || (data.specialties is list && data.specialties.size() <= 10)) &&
         (!('unavailableDates' in data) || (data.unavailableDates is list && data.unavailableDates.size() <= 90)) &&
-        (!('unavailabilityReason' in data) || (data.unavailabilityReason is string && data.unavailabilityReason.size() <= 240));
+        (!('unavailabilityReason' in data) || (data.unavailabilityReason is string && data.unavailabilityReason.size() <= 240)) &&
+        (!('workStart' in data) || (data.workStart is string && data.workStart.size() <= 10)) &&
+        (!('workEnd' in data) || (data.workEnd is string && data.workEnd.size() <= 10)) &&
+        (!('breakStart' in data) || (data.breakStart is string && data.breakStart.size() <= 10)) &&
+        (!('breakEnd' in data) || (data.breakEnd is string && data.breakEnd.size() <= 10)) &&
+        (!('offDays' in data) || (data.offDays is list && data.offDays.size() <= 7));
     }
 
     function isValidPost(data) {
@@ -128,6 +151,8 @@ service cloud.firestore {
         data.salonId is string && data.salonId.size() <= 128 &&
         data.salonName is string && data.salonName.size() <= 120 &&
         data.salonOwnerId is string && data.salonOwnerId.size() <= 128 &&
+        (!('salonAddress' in data) || (data.salonAddress is string && data.salonAddress.size() <= 240)) &&
+        (!('salonPhone' in data) || (data.salonPhone is string && data.salonPhone.size() <= 40)) &&
         data.clientId is string && data.clientId.size() <= 128 &&
         data.clientName is string && data.clientName.size() <= 120 &&
         (!('clientEmail' in data) || (data.clientEmail is string && data.clientEmail.size() <= 180)) &&
@@ -138,12 +163,21 @@ service cloud.firestore {
         data.staffName is string && data.staffName.size() <= 120 &&
         data.priceEur is number && data.priceEur >= 0 && data.priceEur <= 10000 &&
         (!('durationMin' in data) || (data.durationMin is number && data.durationMin >= 5 && data.durationMin <= 600)) &&
+        (!('prepBufferMin' in data) || (data.prepBufferMin is number && data.prepBufferMin >= 0 && data.prepBufferMin <= 60)) &&
         data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
         data.time is string && data.time.matches('^\\d{2}:\\d{2}$') &&
         data.slotKey is string && data.slotKey.size() <= 200 &&
-        data.status in ['confirmed', 'cancelled', 'completed', 'no_show', 'staff_unavailable'] &&
+        data.status in ['confirmed', 'on_the_way', 'arrived', 'waiting', 'in_progress', 'completed', 'cancelled', 'no_show', 'staff_unavailable'] &&
         (!('paymentStatus' in data) || data.paymentStatus in ['pay_on_site', 'unpaid', 'paid']) &&
         (!('reminderSent30m' in data) || data.reminderSent30m is bool) &&
+        (!('arrivedAt' in data) || (data.arrivedAt is string && data.arrivedAt.size() <= 40)) &&
+        (!('estimatedWaitMin' in data) || (data.estimatedWaitMin is number && data.estimatedWaitMin >= 0 && data.estimatedWaitMin <= 240)) &&
+        (!('delayMinutes' in data) || (data.delayMinutes is number && data.delayMinutes >= 0 && data.delayMinutes <= 240)) &&
+        (!('delayMessage' in data) || (data.delayMessage is string && data.delayMessage.size() <= 300)) &&
+        (!('proposedSlotDate' in data) || (data.proposedSlotDate is string && data.proposedSlotDate.size() <= 20)) &&
+        (!('proposedSlotTime' in data) || (data.proposedSlotTime is string && data.proposedSlotTime.size() <= 10)) &&
+        (!('clientLateConfirmed' in data) || data.clientLateConfirmed is bool) &&
+        (!('rescheduleCount' in data) || (data.rescheduleCount is number && data.rescheduleCount >= 0 && data.rescheduleCount <= 20)) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 400));
     }
 
@@ -169,7 +203,11 @@ service cloud.firestore {
     function isValidNotification(data) {
       return data.keys().hasAll(['recipientUid', 'type', 'title', 'message', 'read']) &&
         data.recipientUid is string && data.recipientUid.size() <= 128 &&
-        data.type in ['reminder_30m', 'booking_confirmed', 'booking_cancelled', 'staff_unavailable', 'phase2_offer', 'system'] &&
+        data.type in [
+          'reminder_30m', 'booking_confirmed', 'booking_cancelled', 'staff_unavailable',
+          'client_arrived', 'client_late', 'salon_delay', 'reschedule_proposed',
+          'voice_call', 'automation', 'phase2_offer', 'system'
+        ] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
         data.read is bool;
@@ -184,6 +222,68 @@ service cloud.firestore {
         data.type in ['subscription', 'booking'] &&
         data.provider == 'stripe' &&
         data.status in ['pending', 'succeeded', 'failed'];
+    }
+
+    function isValidVoiceConfig(data) {
+      return data.keys().hasAll([
+        'enabled', 'allowedHoursStart', 'allowedHoursEnd', 'reminderMinutesBefore',
+        'voiceName', 'defaultLanguage', 'maxBudgetEur', 'currentSpendEur',
+        'maxRetries', 'autoPauseOnBudgetExceeded', 'recordConversations', 'retentionDays'
+      ]) &&
+        data.enabled is bool &&
+        data.allowedHoursStart is string && data.allowedHoursStart.matches('^\\d{2}:\\d{2}$') &&
+        data.allowedHoursEnd is string && data.allowedHoursEnd.matches('^\\d{2}:\\d{2}$') &&
+        data.reminderMinutesBefore is number && data.reminderMinutesBefore >= 5 && data.reminderMinutesBefore <= 240 &&
+        data.voiceName in ['Aoede', 'Kore', 'Charon', 'Fenrir'] &&
+        data.defaultLanguage in ['fr', 'en', 'es'] &&
+        data.maxBudgetEur is number && data.maxBudgetEur >= 0 && data.maxBudgetEur <= 100000 &&
+        data.currentSpendEur is number && data.currentSpendEur >= 0 && data.currentSpendEur <= 100000 &&
+        data.maxRetries is number && data.maxRetries >= 0 && data.maxRetries <= 5 &&
+        data.autoPauseOnBudgetExceeded is bool &&
+        data.recordConversations is bool &&
+        data.retentionDays is number && data.retentionDays >= 0 && data.retentionDays <= 365;
+    }
+
+    function isValidVoiceCall(data) {
+      return data.keys().hasAll([
+        'salonId', 'salonOwnerId', 'clientId', 'targetRole', 'triggerEvent',
+        'transport', 'provider', 'status', 'durationSec', 'estimatedCostEur',
+        'attemptCount', 'idempotencyKey'
+      ]) &&
+        data.salonId is string && data.salonId.size() <= 128 &&
+        data.salonOwnerId is string && data.salonOwnerId.size() <= 128 &&
+        data.clientId is string && data.clientId.size() <= 128 &&
+        data.targetRole in ['client', 'salon'] &&
+        data.triggerEvent is string && data.triggerEvent.size() <= 60 &&
+        data.transport == 'voip_webrtc' &&
+        data.provider in ['livekit', 'webrtc_p2p', 'gemini_ai_test'] &&
+        data.status in [
+          'queued', 'ringing', 'answered', 'completed', 'missed', 'failed',
+          'offline_device', 'budget_blocked', 'consent_denied', 'voip_not_configured'
+        ] &&
+        data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 7200 &&
+        data.estimatedCostEur is number && data.estimatedCostEur >= 0 && data.estimatedCostEur <= 1000 &&
+        data.attemptCount is number && data.attemptCount >= 0 && data.attemptCount <= 10 &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 3 && data.idempotencyKey.size() <= 180 &&
+        (!('transcriptSummary' in data) || (data.transcriptSummary is string && data.transcriptSummary.size() <= 600)) &&
+        (!('aiReply' in data) || (data.aiReply is string && data.aiReply.size() <= 600)) &&
+        (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 400));
+    }
+
+    function isValidAutomationJob(data) {
+      return data.keys().hasAll([
+        'eventType', 'idempotencyKey', 'status', 'attempts', 'maxAttempts', 'payloadSummary'
+      ]) &&
+        data.eventType in [
+          'booking_created', 'booking_confirmed', 'booking_cancelled', 'booking_modified',
+          'reminder_30m', 'client_arrived', 'client_late', 'salon_delay',
+          'staff_unavailable', 'call_missed', 'client_response'
+        ] &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 3 && data.idempotencyKey.size() <= 180 &&
+        data.status in ['pending', 'processed', 'skipped', 'failed'] &&
+        data.attempts is number && data.attempts >= 0 && data.attempts <= 10 &&
+        data.maxAttempts is number && data.maxAttempts >= 1 && data.maxAttempts <= 10 &&
+        data.payloadSummary is string && data.payloadSummary.size() <= 400;
     }
 
     // Health connection check doc (non-sensitive)
@@ -218,6 +318,11 @@ service cloud.firestore {
         (!('monetagVerificationCode' in data) || (data.monetagVerificationCode is string && data.monetagVerificationCode.size() <= 200)) &&
         (!('monetagZoneId' in data) || (data.monetagZoneId is string && (data.monetagZoneId.size() == 0 || data.monetagZoneId.matches('^[0-9]{1,20}$')))) &&
         (!('monetagEnabled' in data) || data.monetagEnabled is bool) &&
+        (!('adsEnabled' in data) || data.adsEnabled is bool) &&
+        (!('adRotationSeconds' in data) || (data.adRotationSeconds is number && data.adRotationSeconds >= 10 && data.adRotationSeconds <= 300)) &&
+        (!('adTopBannerEnabled' in data) || data.adTopBannerEnabled is bool) &&
+        (!('adBottomBannerEnabled' in data) || data.adBottomBannerEnabled is bool) &&
+        (!('adActiveNetworks' in data) || (data.adActiveNetworks is list && data.adActiveNetworks.size() <= 5 && data.adActiveNetworks.hasOnly(['hilltopads', 'bauval', 'monetag']))) &&
         data.consentBannerEnabled is bool &&
         data.customMetaTags is list && data.customMetaTags.size() <= 15;
     }
@@ -241,6 +346,12 @@ service cloud.firestore {
         (!('quotaGb' in incoming()) || (incoming().quotaGb is number && incoming().quotaGb > 0 && incoming().quotaGb <= 10000));
     }
 
+    // Bookly Voice global config (non-secret policy, budget cap & allowed hours)
+    match /config/voice {
+      allow get: if isSignedIn();
+      allow create, update: if isAdmin() && isValidVoiceConfig(incoming());
+    }
+
     // Admins registry
     match /admins/{adminId} {
       allow get: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
@@ -259,7 +370,11 @@ service cloud.firestore {
           request.auth.uid == userId &&
           incoming().uid == existing().uid &&
           incoming().role == existing().role &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoURL', 'salonId', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'phone', 'photoURL', 'salonId', 'favoriteSalonIds',
+            'voiceConsent', 'voiceReminderEnabled', 'pushNotificationsEnabled',
+            'preferredLanguage', 'humanEscalationRequested', 'updatedAt'
+          ])
         ) || (
           request.auth.uid == userId &&
           incoming().role == existing().role &&
@@ -292,6 +407,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'tagline', 'description', 'address', 'city', 'phone', 'email',
             'logoUrl', 'coverUrl', 'categories', 'galleryUrls', 'hours', 'closedDates',
+            'cancellationHoursBefore', 'allowModification', 'prepBufferMin',
+            'delayMinutes', 'delayMessage', 'voiceSettings',
             'subscriptionStatus', 'phase2Decision', 'trialEndsAt', 'updatedAt'
           ])
         )
@@ -359,13 +476,16 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(bookingId) && isValidBooking(incoming()) && (
         isAdmin() || (
           (existing().clientId == request.auth.uid || existing().salonOwnerId == request.auth.uid) &&
-          existing().status in ['confirmed'] &&
           incoming().clientId == existing().clientId &&
           incoming().salonId == existing().salonId &&
           incoming().salonOwnerId == existing().salonOwnerId &&
           incoming().ticketCode == existing().ticketCode &&
           incoming().priceEur == existing().priceEur &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reminderSent30m', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'reminderSent30m', 'arrivedAt', 'estimatedWaitMin',
+            'delayMinutes', 'delayMessage', 'proposedSlotDate', 'proposedSlotTime',
+            'clientLateConfirmed', 'rescheduleCount', 'date', 'time', 'slotKey', 'updatedAt'
+          ])
         )
       );
       allow delete: if isAdmin() && isValidId(bookingId);
@@ -399,6 +519,46 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || isAdmin());
     }
 
+    // Bookly Voice VoIP call logs (isolated to client, salon owner, or Super Admin)
+    match /voiceCalls/{callId} {
+      allow get: if isSignedIn() && isValidId(callId) && (
+        existing().clientId == request.auth.uid ||
+        existing().salonOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.clientId == request.auth.uid ||
+        resource.data.salonOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(callId) && isValidVoiceCall(incoming()) && (
+        incoming().clientId == request.auth.uid ||
+        incoming().salonOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow update: if isAdmin() && isValidId(callId) && isValidVoiceCall(incoming());
+      allow delete: if isAdmin() && isValidId(callId);
+    }
+
+    // Centralized idempotent automation execution logs
+    match /automationJobs/{jobId} {
+      allow get: if isSignedIn() && isValidId(jobId) && (isAdmin() || existing().salonOwnerId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.salonOwnerId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(jobId) && isValidAutomationJob(incoming());
+      allow update, delete: if isAdmin() && isValidId(jobId);
+    }
+
+    // User moderation reports
+    match /reports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(reportId) &&
+        incoming().keys().hasAll(['reporterUid', 'reason', 'status']) &&
+        incoming().reporterUid == request.auth.uid &&
+        incoming().reason is string && incoming().reason.size() >= 3 && incoming().reason.size() <= 200 &&
+        incoming().status == 'open';
+      allow update, delete: if isAdmin() && isValidId(reportId);
+    }
+
     // Payments history (no card numbers ever stored)
     match /payments/{paymentId} {
       allow get: if isSignedIn() && isValidId(paymentId) && (existing().salonOwnerId == request.auth.uid || isAdmin());
@@ -415,6 +575,120 @@ service cloud.firestore {
         incoming().keys().hasAll(['actorUid', 'action', 'summary']) &&
         incoming().actorUid == request.auth.uid;
       allow update, delete: if false;
+    }
+
+    // ==================== BOOKLY CALL — WEBRTC SIGNALING, PRESENCE & BLOCKS ====================
+
+    function isValidCallPresence(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'lastSeenAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'salonId', 'status', 'lastSeenAt']) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['client', 'salon_owner', 'employee', 'super_admin'] &&
+        (!('salonId' in data) || (data.salonId is string && data.salonId.size() <= 128)) &&
+        data.status in ['online', 'busy', 'offline'] &&
+        data.lastSeenAt is string && data.lastSeenAt.size() <= 40;
+    }
+
+    function isValidCallBlock(data) {
+      return data.keys().hasAll(['blockerUid', 'blockedUid', 'createdAt']) &&
+        data.keys().hasOnly(['blockerUid', 'blockedUid', 'blockedName', 'reason', 'createdAt']) &&
+        data.blockerUid is string && data.blockerUid.size() <= 128 &&
+        data.blockedUid is string && data.blockedUid.size() <= 128 &&
+        data.blockerUid != data.blockedUid &&
+        (!('blockedName' in data) || (data.blockedName is string && data.blockedName.size() <= 120)) &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 240)) &&
+        data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidCallSession(data) {
+      return data.keys().hasAll([
+        'roomType', 'maxParticipants', 'transport', 'signalingMode',
+        'callerId', 'callerName', 'calleeId', 'calleeName',
+        'status', 'durationSec', 'createdAt', 'updatedAt'
+      ]) &&
+        data.roomType in ['p2p_1to1', 'group_sfu_reserved'] &&
+        data.maxParticipants is number && data.maxParticipants >= 2 && data.maxParticipants <= 16 &&
+        data.transport == 'webrtc_p2p' &&
+        data.signalingMode in ['cloudflare_durable_objects', 'firestore_fallback'] &&
+        data.callerId is string && data.callerId.size() <= 128 &&
+        data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 120 &&
+        data.calleeId is string && data.calleeId.size() <= 128 &&
+        data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 120 &&
+        data.callerId != data.calleeId &&
+        (!('salonId' in data) || (data.salonId is string && data.salonId.size() <= 128)) &&
+        (!('salonName' in data) || (data.salonName is string && data.salonName.size() <= 120)) &&
+        (!('bookingId' in data) || (data.bookingId is string && data.bookingId.size() <= 128)) &&
+        (!('participantKind' in data) || data.participantKind in ['human', 'bookly_voice_ai']) &&
+        data.status in [
+          'ringing', 'accepted', 'active', 'rejected', 'busy',
+          'missed', 'ended', 'failed', 'blocked', 'offline'
+        ] &&
+        (!('icePath' in data) || data.icePath in ['unknown', 'direct_p2p', 'turn_relay']) &&
+        (!('sdpOffer' in data) || (data.sdpOffer is string && data.sdpOffer.size() <= 20000)) &&
+        (!('sdpAnswer' in data) || (data.sdpAnswer is string && data.sdpAnswer.size() <= 20000)) &&
+        (!('callerCandidates' in data) || (data.callerCandidates is list && data.callerCandidates.size() <= 40)) &&
+        (!('calleeCandidates' in data) || (data.calleeCandidates is list && data.calleeCandidates.size() <= 40)) &&
+        data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 14400 &&
+        (!('endReason' in data) || (data.endReason is string && data.endReason.size() <= 120)) &&
+        (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 300)) &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        (!('acceptedAt' in data) || (data.acceptedAt is string && data.acceptedAt.size() <= 40)) &&
+        (!('endedAt' in data) || (data.endedAt is string && data.endedAt.size() <= 40)) &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    // Online presence for Bookly Call (strictly non-PII: no email, no phone)
+    match /callPresence/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.status in ['online', 'busy', 'offline'];
+      allow create, update: if isSignedIn() && isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidCallPresence(incoming(), userId);
+      allow delete: if isSignedIn() && isValidId(userId) &&
+        (request.auth.uid == userId || isAdmin());
+    }
+
+    // Per-user call block list (anti-harassment)
+    match /callBlocks/{blockId} {
+      allow get: if isSignedIn() && isValidId(blockId) &&
+        (existing().blockerUid == request.auth.uid || existing().blockedUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.blockerUid == request.auth.uid || resource.data.blockedUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(blockId) &&
+        incoming().blockerUid == request.auth.uid &&
+        isValidCallBlock(incoming());
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(blockId) &&
+        (existing().blockerUid == request.auth.uid || isAdmin());
+    }
+
+    // WebRTC call sessions (strictly isolated to caller, callee, or Super Admin)
+    match /callSessions/{callId} {
+      allow get: if isSignedIn() && isValidId(callId) &&
+        (existing().callerId == request.auth.uid || existing().calleeId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.callerId == request.auth.uid || resource.data.calleeId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(callId) &&
+        incoming().callerId == request.auth.uid &&
+        incoming().status == 'ringing' &&
+        isValidCallSession(incoming());
+      allow update: if isSignedIn() && isValidId(callId) && isValidCallSession(incoming()) && (
+        isAdmin() || (
+          (existing().callerId == request.auth.uid || existing().calleeId == request.auth.uid) &&
+          incoming().callerId == existing().callerId &&
+          incoming().calleeId == existing().calleeId &&
+          incoming().transport == existing().transport &&
+          incoming().roomType == existing().roomType &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'icePath', 'sdpOffer', 'sdpAnswer',
+            'callerCandidates', 'calleeCandidates', 'durationSec',
+            'endReason', 'errorMessage', 'acceptedAt', 'endedAt', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(callId);
     }
   }
 }

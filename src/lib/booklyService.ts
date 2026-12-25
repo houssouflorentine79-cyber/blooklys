@@ -15,13 +15,17 @@ import {
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   BOOKLY_ASSETS,
+  type AutomationEventType,
   type Booking,
+  type BookingStatus,
   type DayHours,
+  type NotificationType,
   type PlatformConfig,
   type Salon,
   type ServiceItem,
   type StaffMember,
   type SalonPost,
+  type VoiceGlobalConfig,
 } from '../types/bookly';
 
 export const DEFAULT_HOURS: DayHours[] = [
@@ -42,6 +46,45 @@ export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
   trialDays: 30,
 };
 
+export const DEFAULT_VOICE_CONFIG: VoiceGlobalConfig = {
+  enabled: false,
+  allowedHoursStart: '08:00',
+  allowedHoursEnd: '21:00',
+  reminderMinutesBefore: 30,
+  voiceName: 'Aoede',
+  defaultLanguage: 'fr',
+  supportedLanguages: ['fr', 'en', 'es'],
+  maxBudgetEur: 20,
+  currentSpendEur: 0,
+  maxRetries: 2,
+  autoPauseOnBudgetExceeded: true,
+  recordConversations: false,
+  retentionDays: 30,
+  provider: 'livekit_webrtc',
+};
+
+export const BOOKING_STATUS_META: Record<
+  BookingStatus,
+  { label: string; badgeClass: string }
+> = {
+  confirmed: { label: 'Confirmée', badgeClass: 'text-emerald-700 bg-emerald-50 border-emerald-200' },
+  on_the_way: { label: 'En route', badgeClass: 'text-sky-700 bg-sky-50 border-sky-200' },
+  arrived: { label: 'Client arrivé', badgeClass: 'text-[#5B21B6] bg-[#F5F3FF] border-[#C4B5FD]' },
+  waiting: { label: 'En attente', badgeClass: 'text-amber-700 bg-amber-50 border-amber-200' },
+  in_progress: { label: 'En cours', badgeClass: 'text-indigo-700 bg-indigo-50 border-indigo-200' },
+  completed: { label: 'Terminée', badgeClass: 'text-emerald-800 bg-emerald-100 border-emerald-300' },
+  cancelled: { label: 'Annulée', badgeClass: 'text-rose-700 bg-rose-50 border-rose-200' },
+  no_show: { label: 'Non présenté', badgeClass: 'text-amber-800 bg-amber-100 border-amber-300' },
+  staff_unavailable: { label: 'Coiffeur empêché', badgeClass: 'text-orange-700 bg-orange-50 border-orange-200' },
+};
+
+const FRENCH_WEEKDAYS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+
+function hhmmToMin(hhmm: string): number {
+  const [h, m] = (hhmm || '00:00').split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
 export function generateTicketCode(): string {
   const year = new Date().getFullYear();
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -59,10 +102,8 @@ export function buildSlotKey(salonId: string, staffId: string, date: string, tim
 }
 
 export function generateTimeSlots(open = '09:00', close = '19:30', stepMin = 30): string[] {
-  const [oh, om] = open.split(':').map(Number);
-  const [ch, cm] = close.split(':').map(Number);
-  const start = oh * 60 + om;
-  const end = ch * 60 + cm;
+  const start = hhmmToMin(open);
+  const end = hhmmToMin(close);
   const slots: string[] = [];
   for (let m = start; m < end; m += stepMin) {
     const h = String(Math.floor(m / 60)).padStart(2, '0');
@@ -70,6 +111,156 @@ export function generateTimeSlots(open = '09:00', close = '19:30', stepMin = 30)
     slots.push(`${h}:${min}`);
   }
   return slots;
+}
+
+export interface SmartSlotResult {
+  slots: string[];
+  unavailableReason: string | null;
+}
+
+/**
+ * Generates truly available time slots honoring:
+ * - Salon opening hours & closedDates
+ * - Staff workStart/workEnd, breakStart/breakEnd, offDays & unavailableDates
+ * - Service durationMin + prepBufferMin (salon or service level)
+ * - Existing occupied start times (with overlap awareness)
+ */
+export function generateSmartTimeSlots(params: {
+  salon: Salon;
+  staff: StaffMember | null;
+  service: ServiceItem | null;
+  date: string;
+  occupiedTimes: string[];
+  stepMin?: number;
+}): SmartSlotResult {
+  const { salon, staff, service, date, occupiedTimes, stepMin = 30 } = params;
+  if (!date) return { slots: [], unavailableReason: 'Sélectionnez une date.' };
+  if ((salon.closedDates || []).includes(date)) {
+    return { slots: [], unavailableReason: 'Le salon est fermé exceptionnellement à cette date.' };
+  }
+
+  const parsedDate = new Date(`${date}T12:00:00`);
+  const dayName = Number.isNaN(parsedDate.getTime()) ? '' : FRENCH_WEEKDAYS[parsedDate.getDay()];
+  const hoursList = salon.hours && salon.hours.length > 0 ? salon.hours : DEFAULT_HOURS;
+  const dayHours = hoursList.find((h) => h.day.toLowerCase() === dayName.toLowerCase());
+  if (dayHours && dayHours.closed) {
+    return { slots: [], unavailableReason: `Le salon est fermé le ${dayHours.day}.` };
+  }
+
+  if (staff) {
+    if (!staff.available) {
+      return { slots: [], unavailableReason: `${staff.name} n’est pas disponible actuellement.` };
+    }
+    if ((staff.unavailableDates || []).includes(date)) {
+      return { slots: [], unavailableReason: `${staff.name} a signalé un empêchement à cette date.` };
+    }
+    if (dayName && (staff.offDays || []).some((d) => d.toLowerCase() === dayName.toLowerCase())) {
+      return { slots: [], unavailableReason: `${staff.name} est en repos le ${dayName}.` };
+    }
+  }
+
+  const salonOpen = hhmmToMin(dayHours?.open || '09:00');
+  const salonClose = hhmmToMin(dayHours?.close || '19:30');
+  const workStart = staff?.workStart ? Math.max(salonOpen, hhmmToMin(staff.workStart)) : salonOpen;
+  const workEnd = staff?.workEnd ? Math.min(salonClose, hhmmToMin(staff.workEnd)) : salonClose;
+
+  if (workEnd <= workStart) {
+    return { slots: [], unavailableReason: 'Aucun horaire disponible pour ce coiffeur ce jour.' };
+  }
+
+  const breakStart = staff?.breakStart ? hhmmToMin(staff.breakStart) : null;
+  const breakEnd = staff?.breakEnd ? hhmmToMin(staff.breakEnd) : null;
+  const serviceDur = Math.max(15, Number(service?.durationMin || 30));
+  const prepBuffer = Math.max(0, Number(service?.prepBufferMin ?? salon.prepBufferMin ?? 0));
+  const totalBlockMin = serviceDur + prepBuffer;
+
+  const occupiedMins = occupiedTimes.map(hhmmToMin);
+  const now = new Date();
+  const todayIso = now.toISOString().slice(0, 10);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  const slots: string[] = [];
+  for (let m = workStart; m + serviceDur <= workEnd; m += stepMin) {
+    // Skip past slots today
+    if (date === todayIso && m <= nowMin + 5) continue;
+    // Skip staff break overlap
+    if (breakStart !== null && breakEnd !== null && breakEnd > breakStart) {
+      const overlapsBreak = m < breakEnd && m + serviceDur > breakStart;
+      if (overlapsBreak) continue;
+    }
+    // Check overlap with occupied slots (default 30 min window per locked slot)
+    const overlapsOccupied = occupiedMins.some(
+      (occ) => m < occ + stepMin && m + totalBlockMin > occ,
+    );
+    if (overlapsOccupied) continue;
+
+    const h = String(Math.floor(m / 60)).padStart(2, '0');
+    const min = String(m % 60).padStart(2, '0');
+    slots.push(`${h}:${min}`);
+  }
+
+  if (slots.length === 0) {
+    return { slots: [], unavailableReason: 'Aucun créneau libre restant à cette date.' };
+  }
+  return { slots, unavailableReason: null };
+}
+
+export function canClientModifyBooking(booking: Booking, salon?: Salon | null): { allowed: boolean; reason?: string } {
+  if (!['confirmed', 'on_the_way'].includes(booking.status)) {
+    return { allowed: false, reason: 'Ce rendez-vous ne peut plus être modifié.' };
+  }
+  if (salon && salon.allowModification === false) {
+    return { allowed: false, reason: 'Ce salon n’autorise pas la modification en ligne.' };
+  }
+  const minHours = salon?.cancellationHoursBefore ?? 2;
+  const apptMs = new Date(`${booking.date}T${booking.time}:00`).getTime();
+  if (!Number.isNaN(apptMs) && minHours > 0) {
+    const diffHours = (apptMs - Date.now()) / 3600000;
+    if (diffHours < minHours) {
+      return {
+        allowed: false,
+        reason: `Modification/annulation impossible moins de ${minHours}h avant le rendez-vous.`,
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+export async function dispatchAutomationEvent(params: {
+  eventType: AutomationEventType;
+  idempotencyKey: string;
+  salonId?: string;
+  salonOwnerId?: string;
+  clientId?: string;
+  bookingId?: string;
+  payloadSummary: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const safeKey = params.idempotencyKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  try {
+    await setDoc(doc(db, 'automationJobs', `job_${safeKey}`), {
+      eventType: params.eventType,
+      idempotencyKey: params.idempotencyKey.slice(0, 180),
+      salonId: params.salonId || '',
+      salonOwnerId: params.salonOwnerId || '',
+      clientId: params.clientId || '',
+      bookingId: params.bookingId || '',
+      status: 'processed',
+      attempts: 1,
+      maxAttempts: 3,
+      payloadSummary: params.payloadSummary.slice(0, 400),
+      createdAt: now,
+      updatedAt: now,
+    });
+  } catch {
+    // Non-blocking audit/automation log
+  }
+  // Best-effort server notification hook
+  fetch('/api/automations/dispatch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  }).catch(() => {});
 }
 
 export async function createAtomicBooking(params: {
@@ -104,6 +295,18 @@ export async function createAtomicBooking(params: {
     throw new Error(serverData.error || 'Créneau invalide ou déjà passé.');
   }
 
+  // Step 2: Check overlap with existing occupied slots for service duration + prep buffer
+  const existingOccupied = await getOccupiedSlots(params.salon.id, params.staff.id, params.date);
+  const startMin = hhmmToMin(params.time);
+  const totalBlock = Math.max(15, params.service.durationMin) + Math.max(0, params.service.prepBufferMin ?? params.salon.prepBufferMin ?? 0);
+  const overlaps = existingOccupied.some((occ) => {
+    const occMin = hhmmToMin(occ);
+    return startMin < occMin + 30 && startMin + totalBlock > occMin;
+  });
+  if (overlaps) {
+    throw new Error('Ce créneau chevauche un autre rendez-vous existant. Choisissez une autre heure.');
+  }
+
   const slotKey = buildSlotKey(params.salon.id, params.staff.id, params.date, params.time);
   const bookingId = `bk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const ticketCode = generateTicketCode();
@@ -114,6 +317,8 @@ export async function createAtomicBooking(params: {
     salonId: params.salon.id,
     salonName: params.salon.name,
     salonOwnerId: params.salon.ownerId,
+    salonAddress: `${params.salon.address ? `${params.salon.address}, ` : ''}${params.salon.city}`.slice(0, 240),
+    salonPhone: (params.salon.phone || '').slice(0, 40),
     clientId: params.clientId,
     clientName: params.clientName.slice(0, 120),
     clientEmail: (params.clientEmail || '').slice(0, 180),
@@ -124,12 +329,14 @@ export async function createAtomicBooking(params: {
     staffName: params.staff.name.slice(0, 120),
     priceEur: params.service.priceEur,
     durationMin: params.service.durationMin,
+    prepBufferMin: Math.max(0, params.service.prepBufferMin ?? params.salon.prepBufferMin ?? 0),
     date: params.date,
     time: params.time,
     slotKey,
     status: 'confirmed',
     paymentStatus: 'pay_on_site',
     reminderSent30m: false,
+    rescheduleCount: 0,
     notes: (params.notes || '').slice(0, 400),
     createdAt: now,
     updatedAt: now,
@@ -180,13 +387,249 @@ export async function createAtomicBooking(params: {
       updatedAt: now,
     }).catch(() => {});
 
+    await dispatchAutomationEvent({
+      eventType: 'booking_created',
+      idempotencyKey: `booking_created_${bookingId}`,
+      salonId: params.salon.id,
+      salonOwnerId: params.salon.ownerId,
+      clientId: params.clientId,
+      bookingId,
+      payloadSummary: `${params.clientName} — ${params.service.name} (${params.date} ${params.time})`,
+    });
+
     return { id: bookingId, ...bookingPayload };
   } catch (err) {
-    if (err instanceof Error && err.message.includes('vient d’être réservé')) {
+    if (err instanceof Error && (err.message.includes('vient d’être réservé') || err.message.includes('chevauche'))) {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, 'bookings');
   }
+}
+
+export async function updateBookingAntiWaitStatus(
+  booking: Booking,
+  newStatus: BookingStatus,
+  extra?: {
+    estimatedWaitMin?: number;
+    clientLateConfirmed?: boolean;
+    notifyRecipientUid?: string;
+    notificationTitle?: string;
+    notificationMessage?: string;
+    notificationType?: NotificationType;
+    automationEvent?: AutomationEventType;
+  },
+): Promise<void> {
+  const now = new Date().toISOString();
+  const patch: Record<string, unknown> = {
+    status: newStatus,
+    updatedAt: now,
+  };
+  if (newStatus === 'arrived') {
+    patch.arrivedAt = now;
+  }
+  if (typeof extra?.estimatedWaitMin === 'number') {
+    patch.estimatedWaitMin = Math.max(0, Math.min(240, Math.round(extra.estimatedWaitMin)));
+  }
+  if (typeof extra?.clientLateConfirmed === 'boolean') {
+    patch.clientLateConfirmed = extra.clientLateConfirmed;
+  }
+
+  await updateDoc(doc(db, 'bookings', booking.id), patch);
+
+  if (extra?.notifyRecipientUid && extra.notificationTitle && extra.notificationMessage) {
+    await setDoc(doc(db, 'notifications', `notif_${newStatus}_${booking.id}_${Date.now()}`), {
+      recipientUid: extra.notifyRecipientUid,
+      type: extra.notificationType || 'system',
+      title: extra.notificationTitle.slice(0, 140),
+      message: extra.notificationMessage.slice(0, 400),
+      read: false,
+      createdAt: now,
+    }).catch(() => {});
+  }
+
+  if (extra?.automationEvent) {
+    await dispatchAutomationEvent({
+      eventType: extra.automationEvent,
+      idempotencyKey: `${extra.automationEvent}_${booking.id}_${now.slice(0, 16)}`,
+      salonId: booking.salonId,
+      salonOwnerId: booking.salonOwnerId,
+      clientId: booking.clientId,
+      bookingId: booking.id,
+      payloadSummary: `${booking.ticketCode} -> ${newStatus}${extra.estimatedWaitMin !== undefined ? ` (attente ${extra.estimatedWaitMin} min)` : ''}`,
+    });
+  }
+}
+
+export async function reportSalonDelay(
+  booking: Booking,
+  delayMinutes: number,
+  message?: string,
+): Promise<void> {
+  const cleanMin = Math.max(0, Math.min(240, Math.round(delayMinutes)));
+  const cleanMsg = (message || `Retard estimé de ${cleanMin} minutes au salon.`).slice(0, 300);
+  const now = new Date().toISOString();
+  await updateDoc(doc(db, 'bookings', booking.id), {
+    delayMinutes: cleanMin,
+    estimatedWaitMin: cleanMin,
+    delayMessage: cleanMsg,
+    updatedAt: now,
+  });
+  await setDoc(doc(db, 'notifications', `notif_delay_${booking.id}_${Date.now()}`), {
+    recipientUid: booking.clientId,
+    type: 'salon_delay',
+    title: `Retard signalé (+${cleanMin} min)`,
+    message: `${booking.salonName} : ${cleanMsg}`.slice(0, 400),
+    read: false,
+    createdAt: now,
+  }).catch(() => {});
+  await dispatchAutomationEvent({
+    eventType: 'salon_delay',
+    idempotencyKey: `salon_delay_${booking.id}_${cleanMin}_${now.slice(0, 16)}`,
+    salonId: booking.salonId,
+    salonOwnerId: booking.salonOwnerId,
+    clientId: booking.clientId,
+    bookingId: booking.id,
+    payloadSummary: `Retard +${cleanMin} min pour ${booking.ticketCode}`,
+  });
+}
+
+export async function proposeAlternativeSlot(
+  booking: Booking,
+  proposedDate: string,
+  proposedTime: string,
+): Promise<void> {
+  const now = new Date().toISOString();
+  await updateDoc(doc(db, 'bookings', booking.id), {
+    proposedSlotDate: proposedDate,
+    proposedSlotTime: proposedTime,
+    status: 'staff_unavailable',
+    updatedAt: now,
+  });
+  await deleteDoc(doc(db, 'bookingSlots', booking.slotKey)).catch(() => {});
+  await setDoc(doc(db, 'notifications', `notif_prop_${booking.id}_${Date.now()}`), {
+    recipientUid: booking.clientId,
+    type: 'reschedule_proposed',
+    title: 'Nouveau créneau proposé',
+    message: `${booking.salonName} vous propose le ${proposedDate} à ${proposedTime} en remplacement du ${booking.date} à ${booking.time}.`,
+    read: false,
+    createdAt: now,
+  }).catch(() => {});
+  await dispatchAutomationEvent({
+    eventType: 'staff_unavailable',
+    idempotencyKey: `propose_slot_${booking.id}_${proposedDate}_${proposedTime}`,
+    salonId: booking.salonId,
+    salonOwnerId: booking.salonOwnerId,
+    clientId: booking.clientId,
+    bookingId: booking.id,
+    payloadSummary: `Nouveau créneau proposé : ${proposedDate} ${proposedTime}`,
+  });
+}
+
+export async function rescheduleBookingAtomic(
+  booking: Booking,
+  newDate: string,
+  newTime: string,
+  actorUid: string,
+): Promise<Booking> {
+  const newSlotKey = buildSlotKey(booking.salonId, booking.staffId, newDate, newTime);
+  const now = new Date().toISOString();
+  const nextCount = (booking.rescheduleCount || 0) + 1;
+
+  await runTransaction(db, async (tx) => {
+    const newSlotRef = doc(db, 'bookingSlots', newSlotKey);
+    const snap = await tx.get(newSlotRef);
+    if (snap.exists()) {
+      throw new Error('Ce nouveau créneau vient d’être pris. Veuillez en choisir un autre.');
+    }
+    tx.set(newSlotRef, {
+      salonId: booking.salonId,
+      staffId: booking.staffId,
+      date: newDate,
+      time: newTime,
+      bookingId: booking.id,
+      createdBy: actorUid,
+    });
+    tx.update(doc(db, 'bookings', booking.id), {
+      date: newDate,
+      time: newTime,
+      slotKey: newSlotKey,
+      status: 'confirmed',
+      proposedSlotDate: '',
+      proposedSlotTime: '',
+      rescheduleCount: nextCount,
+      updatedAt: now,
+    });
+    if (booking.slotKey && booking.slotKey !== newSlotKey) {
+      tx.delete(doc(db, 'bookingSlots', booking.slotKey));
+    }
+  });
+
+  await setDoc(doc(db, 'notifications', `notif_resch_${booking.id}_${Date.now()}`), {
+    recipientUid: actorUid === booking.clientId ? booking.salonOwnerId : booking.clientId,
+    type: 'booking_confirmed',
+    title: 'Rendez-vous déplacé',
+    message: `Le ticket ${booking.ticketCode} est désormais fixé au ${newDate} à ${newTime}.`,
+    read: false,
+    createdAt: now,
+  }).catch(() => {});
+
+  await dispatchAutomationEvent({
+    eventType: 'booking_modified',
+    idempotencyKey: `booking_modified_${booking.id}_${newDate}_${newTime}`,
+    salonId: booking.salonId,
+    salonOwnerId: booking.salonOwnerId,
+    clientId: booking.clientId,
+    bookingId: booking.id,
+    payloadSummary: `Déplacé vers ${newDate} ${newTime}`,
+  });
+
+  return {
+    ...booking,
+    date: newDate,
+    time: newTime,
+    slotKey: newSlotKey,
+    status: 'confirmed',
+    proposedSlotDate: '',
+    proposedSlotTime: '',
+    rescheduleCount: nextCount,
+    updatedAt: now,
+  };
+}
+
+export async function toggleFavoriteSalon(
+  userId: string,
+  currentIds: string[],
+  salonId: string,
+): Promise<string[]> {
+  const exists = currentIds.includes(salonId);
+  const nextIds = exists
+    ? currentIds.filter((id) => id !== salonId)
+    : [...currentIds, salonId].slice(0, 50);
+  await updateDoc(doc(db, 'users', userId), {
+    favoriteSalonIds: nextIds,
+    updatedAt: new Date().toISOString(),
+  });
+  return nextIds;
+}
+
+export async function submitSalonReport(params: {
+  reporterUid: string;
+  reporterName?: string;
+  salonId?: string;
+  salonName?: string;
+  reason: string;
+  details?: string;
+}): Promise<void> {
+  await addDoc(collection(db, 'reports'), {
+    reporterUid: params.reporterUid,
+    reporterName: (params.reporterName || '').slice(0, 120),
+    salonId: params.salonId || '',
+    salonName: (params.salonName || '').slice(0, 120),
+    reason: params.reason.slice(0, 200),
+    details: (params.details || '').slice(0, 600),
+    status: 'open',
+    createdAt: new Date().toISOString(),
+  });
 }
 
 export async function cancelBookingAndReleaseSlot(booking: Booking, reason?: 'cancelled' | 'staff_unavailable'): Promise<void> {
@@ -210,6 +653,16 @@ export async function cancelBookingAndReleaseSlot(booking: Booking, reason?: 'ca
         createdAt: now,
       }).catch(() => {});
     }
+
+    await dispatchAutomationEvent({
+      eventType: newStatus === 'staff_unavailable' ? 'staff_unavailable' : 'booking_cancelled',
+      idempotencyKey: `${newStatus}_${booking.id}`,
+      salonId: booking.salonId,
+      salonOwnerId: booking.salonOwnerId,
+      clientId: booking.clientId,
+      bookingId: booking.id,
+      payloadSummary: `${booking.ticketCode} (${newStatus})`,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `bookings/${booking.id}`);
   }

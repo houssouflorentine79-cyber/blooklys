@@ -228,6 +228,11 @@
         "monetagVerificationCode": { "type": "string", "maxLength": 200 },
         "monetagZoneId": { "type": "string", "maxLength": 20 },
         "monetagEnabled": { "type": "boolean" },
+        "adsEnabled": { "type": "boolean" },
+        "adRotationSeconds": { "type": "number" },
+        "adTopBannerEnabled": { "type": "boolean" },
+        "adBottomBannerEnabled": { "type": "boolean" },
+        "adActiveNetworks": { "type": "array" },
         "consentBannerEnabled": { "type": "boolean" },
         "customMetaTags": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" },
@@ -247,22 +252,156 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "action", "summary"]
+    },
+    "StorageConfig": {
+      "title": "StorageConfig",
+      "description": "Non-secret Backblaze B2 display metadata stored for Super Admin only",
+      "type": "object",
+      "properties": {
+        "bucketName": { "type": "string", "maxLength": 120 },
+        "region": { "type": "string", "maxLength": 60 },
+        "endpoint": { "type": "string", "maxLength": 500 },
+        "quotaGb": { "type": "number" },
+        "verified": { "type": "boolean" }
+      }
+    },
+    "VoiceGlobalConfig": {
+      "title": "VoiceGlobalConfig",
+      "description": "Global Bookly Voice VoIP/AI calling policy, hours, voice and budget cap",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "allowedHoursStart": { "type": "string", "maxLength": 5 },
+        "allowedHoursEnd": { "type": "string", "maxLength": 5 },
+        "reminderMinutesBefore": { "type": "number" },
+        "voiceName": { "type": "string", "enum": ["Aoede", "Kore", "Charon", "Fenrir"] },
+        "defaultLanguage": { "type": "string", "enum": ["fr", "en", "es"] },
+        "maxBudgetEur": { "type": "number" },
+        "currentSpendEur": { "type": "number" },
+        "maxRetries": { "type": "number" },
+        "autoPauseOnBudgetExceeded": { "type": "boolean" },
+        "recordConversations": { "type": "boolean" },
+        "retentionDays": { "type": "number" }
+      },
+      "required": ["enabled", "allowedHoursStart", "allowedHoursEnd", "reminderMinutesBefore", "voiceName", "defaultLanguage", "maxBudgetEur", "currentSpendEur", "maxRetries", "autoPauseOnBudgetExceeded", "recordConversations", "retentionDays"]
+    },
+    "VoiceCallRecord": {
+      "title": "VoiceCallRecord",
+      "description": "Internet VoIP/WebRTC call history log (no GSM/PSTN telephony)",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string", "maxLength": 128 },
+        "salonId": { "type": "string", "maxLength": 128 },
+        "salonOwnerId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "targetRole": { "type": "string", "enum": ["client", "salon"] },
+        "triggerEvent": { "type": "string", "maxLength": 60 },
+        "transport": { "type": "string", "enum": ["voip_webrtc"] },
+        "provider": { "type": "string", "enum": ["livekit", "webrtc_p2p", "gemini_ai_test"] },
+        "status": { "type": "string" },
+        "durationSec": { "type": "number" },
+        "estimatedCostEur": { "type": "number" },
+        "attemptCount": { "type": "number" },
+        "idempotencyKey": { "type": "string", "maxLength": 180 }
+      },
+      "required": ["salonId", "salonOwnerId", "clientId", "targetRole", "triggerEvent", "transport", "provider", "status", "durationSec", "estimatedCostEur", "attemptCount", "idempotencyKey"]
+    },
+    "AutomationJob": {
+      "title": "AutomationJob",
+      "description": "Idempotent centralized event log for bookings, anti-waiting, notifications and Voice triggers",
+      "type": "object",
+      "properties": {
+        "eventType": { "type": "string" },
+        "idempotencyKey": { "type": "string", "maxLength": 180 },
+        "status": { "type": "string", "enum": ["pending", "processed", "skipped", "failed"] },
+        "attempts": { "type": "number" },
+        "maxAttempts": { "type": "number" },
+        "payloadSummary": { "type": "string", "maxLength": 400 }
+      },
+      "required": ["eventType", "idempotencyKey", "status", "attempts", "maxAttempts", "payloadSummary"]
+    },
+    "SalonReport": {
+      "title": "SalonReport",
+      "description": "User moderation report reviewed by Super Admin",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved"] }
+      },
+      "required": ["reporterUid", "reason", "status"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Authoritative WebRTC 1-to-1 Internet call session state and signaling payload (future group SFU ready)",
+      "type": "object",
+      "properties": {
+        "roomType": { "type": "string", "enum": ["p2p_1to1", "group_sfu_reserved"] },
+        "maxParticipants": { "type": "number" },
+        "transport": { "type": "string", "enum": ["webrtc_p2p"] },
+        "signalingMode": { "type": "string", "enum": ["cloudflare_durable_objects", "firestore_fallback"] },
+        "callerId": { "type": "string", "maxLength": 128 },
+        "callerName": { "type": "string", "maxLength": 120 },
+        "calleeId": { "type": "string", "maxLength": 128 },
+        "calleeName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string" },
+        "icePath": { "type": "string", "enum": ["unknown", "direct_p2p", "turn_relay"] },
+        "durationSec": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomType", "maxParticipants", "transport", "signalingMode", "callerId", "callerName", "calleeId", "calleeName", "status", "durationSec", "createdAt", "updatedAt"]
+    },
+    "CallPresence": {
+      "title": "CallPresence",
+      "description": "Non-PII online availability status for Bookly Call users",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["client", "salon_owner", "employee", "super_admin"] },
+        "salonId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["online", "busy", "offline"] },
+        "lastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "status", "lastSeenAt"]
+    },
+    "CallBlock": {
+      "title": "CallBlock",
+      "description": "User-managed call block list to prevent abusive calls",
+      "type": "object",
+      "properties": {
+        "blockerUid": { "type": "string", "maxLength": 128 },
+        "blockedUid": { "type": "string", "maxLength": 128 },
+        "blockedName": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerUid", "blockedUid", "createdAt"]
     }
   },
   "firestore": {
     "/config/platform": { "schema": { "$ref": "PlatformConfig" }, "description": "Global platform configuration and Phase 1/2 toggle" },
     "/config/integrations": { "schema": { "$ref": "IntegrationsConfig" }, "description": "Public verification meta tags and consented analytics configuration" },
+    "/config/storage": { "schema": { "$ref": "StorageConfig" }, "description": "Non-secret Backblaze B2 display metadata" },
+    "/config/voice": { "schema": { "$ref": "VoiceGlobalConfig" }, "description": "Global Bookly Voice VoIP/AI settings and budget guardrails" },
     "/users/{userId}": { "schema": { "$ref": "UserProfile" }, "description": "Private user profiles isolated to owner or Super Admin" },
     "/salons/{salonId}": { "schema": { "$ref": "Salon" }, "description": "Public salon profiles with owner/admin controls" },
     "/salons/{salonId}/services/{serviceId}": { "schema": { "$ref": "Service" }, "description": "Salon service catalog" },
     "/salons/{salonId}/staff/{staffId}": { "schema": { "$ref": "StaffMember" }, "description": "Salon staff and unavailability" },
     "/salons/{salonId}/posts/{postId}": { "schema": { "$ref": "SalonPost" }, "description": "Salon publications, photos, videos and promos" },
     "/salons/{salonId}/reviews/{reviewId}": { "schema": { "$ref": "Review" }, "description": "Client reviews" },
-    "/bookings/{bookingId}": { "schema": { "$ref": "Booking" }, "description": "Reservations with QR tickets" },
+    "/bookings/{bookingId}": { "schema": { "$ref": "Booking" }, "description": "Reservations with Anti-Attente lifecycle and QR tickets" },
     "/bookingSlots/{slotKey}": { "schema": { "$ref": "BookingSlot" }, "description": "Double-booking lock records" },
     "/ads/{adId}": { "schema": { "$ref": "Advertisement" }, "description": "Super Admin ad placements and stats" },
     "/notifications/{notifId}": { "schema": { "$ref": "Notification" }, "description": "User alerts and 30-min reminders" },
+    "/voiceCalls/{callId}": { "schema": { "$ref": "VoiceCallRecord" }, "description": "Internet VoIP/WebRTC call attempts and AI intent history" },
+    "/automationJobs/{jobId}": { "schema": { "$ref": "AutomationJob" }, "description": "Idempotent centralized automation execution logs" },
+    "/reports/{reportId}": { "schema": { "$ref": "SalonReport" }, "description": "Moderation reports for Super Admin" },
     "/payments/{paymentId}": { "schema": { "$ref": "Payment" }, "description": "Subscription and booking payments" },
-    "/auditLogs/{logId}": { "schema": { "$ref": "AuditLog" }, "description": "Platform audit logs for Super Admin" }
+    "/auditLogs/{logId}": { "schema": { "$ref": "AuditLog" }, "description": "Platform audit logs for Super Admin" },
+    "/callSessions/{callId}": { "schema": { "$ref": "CallSession" }, "description": "Active and historical WebRTC call signaling sessions" },
+    "/callPresence/{userId}": { "schema": { "$ref": "CallPresence" }, "description": "Non-PII online availability status for Bookly Call" },
+    "/callBlocks/{blockId}": { "schema": { "$ref": "CallBlock" }, "description": "Per-user call block list" }
   }
 }

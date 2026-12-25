@@ -1,23 +1,35 @@
 import React, { useRef } from 'react';
 import { QRCodeCanvas } from 'qrcode.react';
-import { Calendar, CheckCircle2, Clock, Download, Share2, User, X, AlertCircle } from 'lucide-react';
+import {
+  AlertCircle,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Download,
+  MapPin,
+  Navigation,
+  Phone,
+  Share2,
+  User,
+  X,
+} from 'lucide-react';
 import type { Booking } from '../types/bookly';
+import { BOOKING_STATUS_META } from '../lib/booklyService';
 import { BooklyLogo } from './BooklyLogo';
 
 interface TicketModalProps {
   booking: Booking | null;
   onClose: () => void;
+  onClientArrived?: (booking: Booking) => void;
+  onClientLate?: (booking: Booking) => void;
 }
 
-const STATUS_LABELS: Record<Booking['status'], { label: string; color: string }> = {
-  confirmed: { label: 'Confirmée', color: 'text-emerald-700 bg-emerald-50 border-emerald-200' },
-  completed: { label: 'Terminée', color: 'text-indigo-700 bg-indigo-50 border-indigo-200' },
-  cancelled: { label: 'Annulée', color: 'text-rose-700 bg-rose-50 border-rose-200' },
-  no_show: { label: 'Non présenté', color: 'text-amber-700 bg-amber-50 border-amber-200' },
-  staff_unavailable: { label: 'Coiffeur empêché', color: 'text-orange-700 bg-orange-50 border-orange-200' },
-};
-
-export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) => {
+export const TicketModal: React.FC<TicketModalProps> = ({
+  booking,
+  onClose,
+  onClientArrived,
+  onClientLate,
+}) => {
   const qrContainerRef = useRef<HTMLDivElement>(null);
 
   if (!booking) return null;
@@ -30,7 +42,8 @@ export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) =>
     time: booking.time,
   });
 
-  const statusMeta = STATUS_LABELS[booking.status] || STATUS_LABELS.confirmed;
+  const statusMeta = BOOKING_STATUS_META[booking.status] || BOOKING_STATUS_META.confirmed;
+  const canCheckIn = ['confirmed', 'on_the_way'].includes(booking.status);
 
   const downloadQR = () => {
     const canvas = qrContainerRef.current?.querySelector('canvas');
@@ -43,7 +56,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) =>
   };
 
   const shareTicket = async () => {
-    const text = `Ticket Bookly ${booking.ticketCode}\nSalon : ${booking.salonName}\nService : ${booking.serviceName}\nCoiffeur : ${booking.staffName}\nDate : ${booking.date} à ${booking.time}\nPrix : ${booking.priceEur} €`;
+    const text = `Ticket Bookly ${booking.ticketCode}\nSalon : ${booking.salonName}${booking.salonAddress ? ` (${booking.salonAddress})` : ''}\nService : ${booking.serviceName}\nCoiffeur : ${booking.staffName}\nDate : ${booking.date} à ${booking.time}\nPrix : ${booking.priceEur} €`;
     if (navigator.share) {
       try {
         await navigator.share({ title: `Ticket Bookly ${booking.ticketCode}`, text });
@@ -60,10 +73,10 @@ export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) =>
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0714]/75 backdrop-blur-sm p-4">
-      <div className="relative w-full max-w-md rounded-3xl bg-white shadow-2xl border border-[#E8E5F2] overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0714]/75 backdrop-blur-sm p-4 overflow-y-auto">
+      <div className="relative w-full max-w-md rounded-3xl bg-white shadow-2xl border border-[#E8E5F2] overflow-hidden my-6">
         {/* Top obsidian header strip */}
-        <div className="bg-[#0B0714] px-6 py-5 flex items-center justify-between">
+        <div className="bg-[#0B0714] px-6 py-4 flex items-center justify-between">
           <BooklyLogo variant="light" size="sm" />
           <button
             type="button"
@@ -75,7 +88,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) =>
           </button>
         </div>
 
-        <div className="p-6">
+        <div className="p-6 max-h-[82vh] overflow-y-auto">
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="text-xs font-medium text-[#5E5475]">Numéro unique de réservation</p>
@@ -83,8 +96,8 @@ export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) =>
                 {booking.ticketCode}
               </p>
             </div>
-            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold ${statusMeta.color}`}>
-              {booking.status === 'confirmed' ? (
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold ${statusMeta.badgeClass}`}>
+              {['confirmed', 'arrived', 'completed'].includes(booking.status) ? (
                 <CheckCircle2 className="w-3.5 h-3.5" />
               ) : (
                 <AlertCircle className="w-3.5 h-3.5" />
@@ -93,14 +106,34 @@ export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) =>
             </span>
           </div>
 
+          {booking.delayMinutes && booking.delayMinutes > 0 ? (
+            <div className="mt-4 rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900">
+              <p className="font-bold">Retard signalé par le salon (+{booking.delayMinutes} min)</p>
+              {booking.delayMessage && <p className="mt-0.5">{booking.delayMessage}</p>}
+            </div>
+          ) : null}
+
+          {booking.estimatedWaitMin !== undefined && ['arrived', 'waiting'].includes(booking.status) ? (
+            <div className="mt-3 rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] px-4 py-2.5 text-xs text-[#5B21B6]">
+              Attente estimée actuellement : <strong className="font-mono">{booking.estimatedWaitMin} min</strong>
+            </div>
+          ) : null}
+
+          {booking.proposedSlotDate && booking.proposedSlotTime ? (
+            <div className="mt-3 rounded-2xl bg-sky-50 border border-sky-200 px-4 py-3 text-xs text-sky-900">
+              <p className="font-bold">Nouveau créneau proposé par le salon</p>
+              <p className="font-mono mt-0.5">{booking.proposedSlotDate} à {booking.proposedSlotTime}</p>
+            </div>
+          ) : null}
+
           {/* QR Code Frame */}
           <div
             ref={qrContainerRef}
-            className="my-5 flex flex-col items-center justify-center rounded-2xl bg-[#F7F6FB] border border-dashed border-[#D6CEE8] py-5"
+            className="my-5 flex flex-col items-center justify-center rounded-2xl bg-[#F7F6FB] border border-dashed border-[#D6CEE8] py-4"
           >
             <QRCodeCanvas
               value={qrPayload}
-              size={168}
+              size={156}
               level="H"
               includeMargin
               fgColor="#120D1F"
@@ -117,6 +150,22 @@ export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) =>
               <span className="text-[#5E5475]">Salon</span>
               <span className="font-semibold text-[#120D1F] text-right">{booking.salonName}</span>
             </div>
+            {booking.salonAddress && (
+              <div className="flex items-start justify-between gap-2 text-xs">
+                <span className="text-[#5E5475] inline-flex items-center gap-1 shrink-0">
+                  <MapPin className="w-3.5 h-3.5" /> Adresse
+                </span>
+                <span className="text-[#120D1F] text-right">{booking.salonAddress}</span>
+              </div>
+            )}
+            {booking.salonPhone && (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-[#5E5475] inline-flex items-center gap-1">
+                  <Phone className="w-3.5 h-3.5" /> Contact
+                </span>
+                <span className="font-mono text-[#120D1F] tabular-nums">{booking.salonPhone}</span>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[#5E5475]">Service</span>
               <span className="font-medium text-[#120D1F] text-right">{booking.serviceName}</span>
@@ -151,7 +200,32 @@ export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) =>
             </div>
           </div>
 
-          <div className="mt-5 grid grid-cols-2 gap-3">
+          {canCheckIn && (onClientArrived || onClientLate) && (
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {onClientArrived && (
+                <button
+                  type="button"
+                  onClick={() => onClientArrived(booking)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold py-2.5 px-3 transition-colors cursor-pointer"
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>Je suis arrivé</span>
+                </button>
+              )}
+              {onClientLate && (
+                <button
+                  type="button"
+                  onClick={() => onClientLate(booking)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-semibold py-2.5 px-3 transition-colors cursor-pointer"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Je suis en retard</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="mt-4 grid grid-cols-2 gap-3">
             <button
               type="button"
               onClick={downloadQR}
@@ -170,7 +244,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({ booking, onClose }) =>
             </button>
           </div>
           <p className="text-[11px] text-center text-[#6B6182] mt-3">
-            Rappel automatique activé 30 minutes avant votre rendez-vous.
+            Rappel automatique activé avant votre rendez-vous. Aucune attente nulle n’est promise : le salon actualise tout retard ici.
           </p>
         </div>
       </div>

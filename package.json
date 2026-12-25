@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "test": "tsx --test tests/bookly.test.ts",
     "cf:dev": "npm run build && npx wrangler dev",
     "cf:dry-run": "npm run build && npx wrangler deploy --dry-run",
     "cf:deploy": "npm run build && npx wrangler deploy"

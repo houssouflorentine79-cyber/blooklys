@@ -38,10 +38,22 @@ import {
   ArrowLeft,
   Camera,
   Check,
+  Clock,
   Store,
+  Headphones,
+  Phone,
+  X,
 } from 'lucide-react';
 import { db, safeUrl } from '../lib/firebase';
-import { cancelBookingAndReleaseSlot, DEFAULT_HOURS, exportCsv } from '../lib/booklyService';
+import {
+  BOOKING_STATUS_META,
+  cancelBookingAndReleaseSlot,
+  DEFAULT_HOURS,
+  exportCsv,
+  proposeAlternativeSlot,
+  reportSalonDelay,
+  updateBookingAntiWaitStatus,
+} from '../lib/booklyService';
 import { compressImageFile } from '../lib/imageUtils';
 import {
   BOOKLY_ASSETS,
@@ -58,6 +70,7 @@ import {
 import { BooklyLogo } from '../components/BooklyLogo';
 import { AdSlot } from '../components/AdSlot';
 import { Phase2Popup } from '../components/Phase2Popup';
+import { BooklyCallPanel, type CallContactOption } from '../components/BooklyCallPanel';
 
 interface SalonDashboardProps {
   user: UserProfile;
@@ -70,7 +83,7 @@ interface SalonDashboardProps {
   onBookingsChanged: () => void;
 }
 
-type SalonTab = 'overview' | 'bookings' | 'analytics' | 'services' | 'team' | 'posts' | 'settings' | 'subscription';
+type SalonTab = 'overview' | 'bookings' | 'calls' | 'analytics' | 'services' | 'team' | 'posts' | 'settings' | 'subscription';
 
 export const SalonDashboard: React.FC<SalonDashboardProps> = ({
   user,
@@ -97,15 +110,32 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
   const [newTagline, setNewTagline] = useState('');
   const [creatingSalon, setCreatingSalon] = useState(false);
 
+  // Bookings calendar view & anti-waiting modals
+  const [bookingViewMode, setBookingViewMode] = useState<'list' | 'day' | 'week' | 'month'>('list');
+  const [calendarDate, setCalendarDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [delayTarget, setDelayTarget] = useState<Booking | null>(null);
+  const [delayMinInput, setDelayMinInput] = useState('15');
+  const [delayMsgInput, setDelayMsgInput] = useState('');
+  const [proposeTarget, setProposeTarget] = useState<Booking | null>(null);
+  const [propDate, setPropDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [propTime, setPropTime] = useState('14:00');
+  const [antiWaitMsg, setAntiWaitMsg] = useState<string | null>(null);
+
   // Service Form
   const [srvName, setSrvName] = useState('');
   const [srvCat, setSrvCat] = useState('Coupe');
   const [srvPrice, setSrvPrice] = useState('45');
   const [srvDur, setSrvDur] = useState('45');
+  const [srvPrep, setSrvPrep] = useState('0');
+  const [srvPhoto, setSrvPhoto] = useState('');
 
   // Staff Form
   const [stfName, setStfName] = useState('');
   const [stfRole, setStfRole] = useState('Coiffeur(se)');
+  const [stfWorkStart, setStfWorkStart] = useState('09:00');
+  const [stfWorkEnd, setStfWorkEnd] = useState('19:00');
+  const [stfBreakStart, setStfBreakStart] = useState('12:30');
+  const [stfBreakEnd, setStfBreakEnd] = useState('13:30');
   const [unavDate, setUnavDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   // Post Form
@@ -127,6 +157,15 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
   const [editDesc, setEditDesc] = useState(salon?.description || '');
   const [editLogoUrl, setEditLogoUrl] = useState(salon?.logoUrl || '');
   const [editCoverUrl, setEditCoverUrl] = useState(salon?.coverUrl || '');
+  const [editCancelHours, setEditCancelHours] = useState(String(salon?.cancellationHoursBefore ?? 2));
+  const [editAllowMod, setEditAllowMod] = useState(salon?.allowModification !== false);
+  const [editPrepBuffer, setEditPrepBuffer] = useState(String(salon?.prepBufferMin ?? 0));
+  const [voiceEnabled, setVoiceEnabled] = useState(Boolean(salon?.voiceSettings?.enabled));
+  const [voiceOnNew, setVoiceOnNew] = useState(Boolean(salon?.voiceSettings?.callOnNewBooking));
+  const [voice30mClient, setVoice30mClient] = useState(salon?.voiceSettings?.call30mBeforeClient !== false);
+  const [voice30mSalon, setVoice30mSalon] = useState(Boolean(salon?.voiceSettings?.call30mBeforeSalon));
+  const [voiceOnUnav, setVoiceOnUnav] = useState(salon?.voiceSettings?.callOnUnavailability !== false);
+  const [voiceLang, setVoiceLang] = useState<'fr' | 'en' | 'es'>(salon?.voiceSettings?.language || 'fr');
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [settingsSaved, setSettingsSaved] = useState(false);
 
@@ -139,6 +178,15 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
     setEditDesc(salon.description || '');
     setEditLogoUrl(salon.logoUrl || '');
     setEditCoverUrl(salon.coverUrl || '');
+    setEditCancelHours(String(salon.cancellationHoursBefore ?? 2));
+    setEditAllowMod(salon.allowModification !== false);
+    setEditPrepBuffer(String(salon.prepBufferMin ?? 0));
+    setVoiceEnabled(Boolean(salon.voiceSettings?.enabled));
+    setVoiceOnNew(Boolean(salon.voiceSettings?.callOnNewBooking));
+    setVoice30mClient(salon.voiceSettings?.call30mBeforeClient !== false);
+    setVoice30mSalon(Boolean(salon.voiceSettings?.call30mBeforeSalon));
+    setVoiceOnUnav(salon.voiceSettings?.callOnUnavailability !== false);
+    setVoiceLang(salon.voiceSettings?.language || 'fr');
 
     Promise.all([
       getDocs(query(collection(db, 'salons', salon.id, 'services'), limit(50))),
@@ -391,11 +439,20 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
       category: srvCat.slice(0, 60),
       priceEur: Math.max(0, Number(srvPrice) || 0),
       durationMin: Math.max(5, Number(srvDur) || 30),
+      prepBufferMin: Math.max(0, Math.min(60, Number(srvPrep) || 0)),
+      photoUrl: safeUrl(srvPhoto) || '',
       active: true,
     };
     const ref = await addDoc(collection(db, 'salons', salon.id, 'services'), payload);
     setServices((prev) => [...prev, { id: ref.id, ...payload }]);
     setSrvName('');
+    setSrvPhoto('');
+  };
+
+  const handleToggleServiceActive = async (srv: ServiceItem) => {
+    const next = srv.active === false;
+    await updateDoc(doc(db, 'salons', salon.id, 'services', srv.id), { active: next });
+    setServices((prev) => prev.map((s) => (s.id === srv.id ? { ...s, active: next } : s)));
   };
 
   const handleDeleteService = async (id: string) => {
@@ -412,6 +469,11 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
       photoUrl: BOOKLY_ASSETS.stylist2,
       specialties: [],
       unavailableDates: [],
+      workStart: stfWorkStart || '09:00',
+      workEnd: stfWorkEnd || '19:00',
+      breakStart: stfBreakStart || '',
+      breakEnd: stfBreakEnd || '',
+      offDays: [],
       available: true,
     };
     const ref = await addDoc(collection(db, 'salons', salon.id, 'staff'), payload);
@@ -473,6 +535,17 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
       description: editDesc.trim().slice(0, 1200),
       logoUrl: safeUrl(editLogoUrl) || '',
       coverUrl: safeUrl(editCoverUrl) || '',
+      cancellationHoursBefore: Math.max(0, Math.min(168, Number(editCancelHours) || 0)),
+      allowModification: editAllowMod,
+      prepBufferMin: Math.max(0, Math.min(60, Number(editPrepBuffer) || 0)),
+      voiceSettings: {
+        enabled: voiceEnabled,
+        callOnNewBooking: voiceOnNew,
+        call30mBeforeClient: voice30mClient,
+        call30mBeforeSalon: voice30mSalon,
+        callOnUnavailability: voiceOnUnav,
+        language: voiceLang,
+      },
       updatedAt: new Date().toISOString(),
     });
     setSettingsSaved(true);
@@ -515,6 +588,7 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
   const navItems: Array<{ id: SalonTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Tableau de bord', icon: <Home className="w-4 h-4" /> },
     { id: 'bookings', label: 'Réservations', icon: <Calendar className="w-4 h-4" /> },
+    { id: 'calls', label: 'Appels', icon: <Phone className="w-4 h-4" /> },
     { id: 'analytics', label: 'Statistiques', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'services', label: 'Services', icon: <Scissors className="w-4 h-4" /> },
     { id: 'team', label: 'Équipe', icon: <Users className="w-4 h-4" /> },
@@ -853,90 +927,222 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
           </div>
         )}
 
-        {tab === 'bookings' && (
-          <div className="rounded-2xl bg-white border border-[#E8E5F2] overflow-hidden">
-            <div className="px-6 py-4 border-b border-[#E8E5F2]">
-              <h2 className="font-display font-bold text-base text-[#120D1F]">
-                Gestion des rendez-vous ({bookings.length})
-              </h2>
-            </div>
-            {bookings.length === 0 ? (
-              <p className="p-8 text-sm text-[#5E5475]">Aucune réservation reçue pour le moment.</p>
-            ) : (
-              <div className="divide-y divide-[#F1EEF8]">
-                {bookings.map((bk) => (
-                  <div key={bk.id} className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                    <div>
-                      <p className="font-semibold text-sm text-[#120D1F]">
-                        {bk.clientName} · <span className="font-mono text-xs text-[#6D28D9]">{bk.ticketCode}</span>
-                      </p>
-                      <p className="text-xs text-[#5E5475] mt-0.5">
-                        {bk.serviceName} avec {bk.staffName} — <span className="font-mono tabular-nums">{bk.date} à {bk.time}</span> · {bk.priceEur} €
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {bk.status === 'confirmed' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await updateDoc(doc(db, 'bookings', bk.id), { status: 'completed', updatedAt: new Date().toISOString() });
-                              onBookingsChanged();
-                            }}
-                            className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                          >
-                            Terminé
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await cancelBookingAndReleaseSlot(bk, 'staff_unavailable');
-                              onBookingsChanged();
-                            }}
-                            className="inline-flex items-center gap-1 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                          >
-                            <AlertTriangle className="w-3.5 h-3.5" /> Empêchement
-                          </button>
-                        </>
-                      ) : (
-                        <span className="text-xs font-semibold text-[#5E5475] capitalize">{bk.status}</span>
-                      )}
-                    </div>
-                  </div>
-                ))}
+        {tab === 'bookings' && (() => {
+          const baseDate = new Date(`${calendarDate}T12:00:00`);
+          const filteredBookings = bookings.filter((bk) => {
+            if (bookingViewMode === 'list') return true;
+            if (bookingViewMode === 'day') return bk.date === calendarDate;
+            if (bookingViewMode === 'week') {
+              const bd = new Date(`${bk.date}T12:00:00`).getTime();
+              const diffDays = Math.abs(bd - baseDate.getTime()) / 86400000;
+              return diffDays <= 3.5;
+            }
+            return (bk.date || '').slice(0, 7) === calendarDate.slice(0, 7);
+          });
+
+          return (
+            <div className="space-y-4">
+              {antiWaitMsg && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-800">
+                  {antiWaitMsg}
+                </div>
+              )}
+
+              <div className="rounded-2xl bg-white border border-[#E8E5F2] p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="inline-flex rounded-xl bg-[#F7F6FB] p-1 border border-[#E8E5F2]">
+                  {(['list', 'day', 'week', 'month'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setBookingViewMode(m)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        bookingViewMode === m ? 'bg-[#6D28D9] text-white' : 'text-[#5E5475]'
+                      }`}
+                    >
+                      {m === 'list' ? 'Liste' : m === 'day' ? 'Jour' : m === 'week' ? 'Semaine' : 'Mois'}
+                    </button>
+                  ))}
+                </div>
+                {bookingViewMode !== 'list' && (
+                  <input
+                    type="date"
+                    value={calendarDate}
+                    onChange={(e) => setCalendarDate(e.target.value)}
+                    className="rounded-xl border border-[#D4CDEE] px-3 py-1.5 text-xs font-mono"
+                  />
+                )}
+                <span className="text-xs font-mono text-[#5E5475] tabular-nums">
+                  {filteredBookings.length} RDV affiché{filteredBookings.length > 1 ? 's' : ''}
+                </span>
               </div>
-            )}
-          </div>
-        )}
+
+              <div className="rounded-2xl bg-white border border-[#E8E5F2] overflow-hidden">
+                <div className="px-6 py-4 border-b border-[#E8E5F2]">
+                  <h2 className="font-display font-bold text-base text-[#120D1F]">
+                    Gestion des rendez-vous & File Anti-Attente ({filteredBookings.length})
+                  </h2>
+                </div>
+                {filteredBookings.length === 0 ? (
+                  <p className="p-8 text-sm text-[#5E5475]">Aucune réservation pour cette période.</p>
+                ) : (
+                  <div className="divide-y divide-[#F1EEF8]">
+                    {filteredBookings.map((bk) => {
+                      const meta = BOOKING_STATUS_META[bk.status] || BOOKING_STATUS_META.confirmed;
+                      const isActive = !['completed', 'cancelled', 'no_show', 'staff_unavailable'].includes(bk.status);
+                      return (
+                        <div key={bk.id} className="p-5 space-y-3">
+                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="font-semibold text-sm text-[#120D1F]">
+                                  {bk.clientName} · <span className="font-mono text-xs text-[#6D28D9]">{bk.ticketCode}</span>
+                                </p>
+                                <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-lg border ${meta.badgeClass}`}>
+                                  {meta.label}
+                                </span>
+                                {bk.clientLateConfirmed && (
+                                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-amber-100 text-amber-800">
+                                    Client en retard
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-[#5E5475] mt-0.5">
+                                {bk.serviceName} avec {bk.staffName} — <span className="font-mono tabular-nums">{bk.date} à {bk.time}</span> · {bk.priceEur} €
+                              </p>
+                              {bk.delayMinutes ? (
+                                <p className="text-[11px] text-amber-700 mt-1">
+                                  Retard signalé : +{bk.delayMinutes} min ({bk.delayMessage})
+                                </p>
+                              ) : null}
+                            </div>
+
+                            {isActive && (
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                {bk.status !== 'arrived' && bk.status !== 'in_progress' && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await updateBookingAntiWaitStatus(bk, 'waiting', {
+                                        estimatedWaitMin: 10,
+                                        notifyRecipientUid: bk.clientId,
+                                        notificationTitle: 'Vous êtes en salle d’attente',
+                                        notificationMessage: `${salon.name} vous prend en charge très bientôt (attente estimée ~10 min).`,
+                                      });
+                                      setAntiWaitMsg('Statut mis à jour : En attente.');
+                                      onBookingsChanged();
+                                    }}
+                                    className="rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    En attente
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await updateBookingAntiWaitStatus(bk, 'in_progress', {
+                                      notifyRecipientUid: bk.clientId,
+                                      notificationTitle: 'Prestation en cours',
+                                      notificationMessage: `${bk.staffName} commence votre prestation chez ${salon.name}.`,
+                                    });
+                                    setAntiWaitMsg('Prestation marquée En cours.');
+                                    onBookingsChanged();
+                                  }}
+                                  className="rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  En cours
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await updateBookingAntiWaitStatus(bk, 'completed');
+                                    setAntiWaitMsg('Rendez-vous terminé.');
+                                    onBookingsChanged();
+                                  }}
+                                  className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Terminé
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDelayTarget(bk);
+                                    setDelayMinInput(String(bk.delayMinutes || 15));
+                                    setDelayMsgInput(bk.delayMessage || '');
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <Clock className="w-3 h-3" /> Retard
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setProposeTarget(bk);
+                                    setPropDate(bk.date);
+                                    setPropTime(bk.time);
+                                  }}
+                                  className="rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Proposer créneau
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await cancelBookingAndReleaseSlot(bk, 'staff_unavailable');
+                                    setAntiWaitMsg('Empêchement signalé au client.');
+                                    onBookingsChanged();
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <AlertTriangle className="w-3 h-3" /> Empêchement
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {tab === 'services' && (
           <div className="space-y-6">
-            <form onSubmit={handleAddService} className="rounded-2xl bg-white border border-[#E8E5F2] p-6 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-[#120D1F] mb-1">Nom du service</label>
-                <input required value={srvName} onChange={(e) => setSrvName(e.target.value)} placeholder="Coupe femme..." className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm" />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#120D1F] mb-1">Catégorie</label>
-                <select value={srvCat} onChange={(e) => setSrvCat(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm bg-white">
-                  <option>Coupe</option>
-                  <option>Tresses</option>
-                  <option>Brushing</option>
-                  <option>Coloration</option>
-                  <option>Barbe</option>
-                  <option>Soins</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#120D1F] mb-1">Prix (€) / Min</label>
-                <div className="flex gap-1.5">
-                  <input type="number" min="0" value={srvPrice} onChange={(e) => setSrvPrice(e.target.value)} className="w-1/2 rounded-xl border border-[#D4CDEE] px-2 py-2.5 text-sm font-mono" />
-                  <input type="number" min="5" value={srvDur} onChange={(e) => setSrvDur(e.target.value)} className="w-1/2 rounded-xl border border-[#D4CDEE] px-2 py-2.5 text-sm font-mono" />
+            <form onSubmit={handleAddService} className="rounded-2xl bg-white border border-[#E8E5F2] p-6 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#120D1F] mb-1">Nom du service</label>
+                  <input required value={srvName} onChange={(e) => setSrvName(e.target.value)} placeholder="Coupe femme..." className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm" />
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#120D1F] mb-1">Catégorie</label>
+                  <select value={srvCat} onChange={(e) => setSrvCat(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm bg-white">
+                    <option>Coupe</option>
+                    <option>Tresses</option>
+                    <option>Brushing</option>
+                    <option>Coloration</option>
+                    <option>Barbe</option>
+                    <option>Soins</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#120D1F] mb-1">Prix (€)</label>
+                  <input type="number" min="0" value={srvPrice} onChange={(e) => setSrvPrice(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-2.5 py-2.5 text-sm font-mono" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#120D1F] mb-1">Durée / Prép (min)</label>
+                  <div className="flex gap-1.5">
+                    <input type="number" min="5" value={srvDur} onChange={(e) => setSrvDur(e.target.value)} className="w-1/2 rounded-xl border border-[#D4CDEE] px-2 py-2.5 text-sm font-mono" />
+                    <input type="number" min="0" max="60" value={srvPrep} onChange={(e) => setSrvPrep(e.target.value)} className="w-1/2 rounded-xl border border-[#D4CDEE] px-2 py-2.5 text-sm font-mono" />
+                  </div>
+                </div>
+                <button type="submit" className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-sm font-semibold cursor-pointer">
+                  <Plus className="w-4 h-4" /> Ajouter
+                </button>
               </div>
-              <button type="submit" className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-sm font-semibold cursor-pointer">
-                <Plus className="w-4 h-4" /> Ajouter
-              </button>
+              <input value={srvPhoto} onChange={(e) => setSrvPhoto(e.target.value)} placeholder="URL photo prestation HTTPS (optionnel)" className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 text-xs" />
             </form>
 
             <div className="rounded-2xl bg-white border border-[#E8E5F2] divide-y divide-[#F1EEF8]">
@@ -944,11 +1150,24 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
                 <div key={s.id} className="p-4 flex items-center justify-between gap-4">
                   <div>
                     <p className="font-semibold text-sm text-[#120D1F]">{s.name}</p>
-                    <p className="text-xs text-[#5E5475] font-mono tabular-nums">{s.category} · {s.priceEur} € · {s.durationMin} min</p>
+                    <p className="text-xs text-[#5E5475] font-mono tabular-nums">
+                      {s.category} · {s.priceEur} € · {s.durationMin} min{s.prepBufferMin ? ` (+${s.prepBufferMin} min prép)` : ''}
+                    </p>
                   </div>
-                  <button type="button" onClick={() => handleDeleteService(s.id)} className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer" aria-label="Supprimer">
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleServiceActive(s)}
+                      className={`rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        s.active !== false ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {s.active !== false ? 'Actif' : 'Désactivé'}
+                    </button>
+                    <button type="button" onClick={() => handleDeleteService(s.id)} className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer" aria-label="Supprimer">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -957,22 +1176,42 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
 
         {tab === 'team' && (
           <div className="space-y-6">
-            <form onSubmit={handleAddStaff} className="rounded-2xl bg-white border border-[#E8E5F2] p-6 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-              <div>
-                <label className="block text-xs font-semibold text-[#120D1F] mb-1">Nom</label>
-                <input required value={stfName} onChange={(e) => setStfName(e.target.value)} placeholder="Prénom Nom" className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm" />
+            <form onSubmit={handleAddStaff} className="rounded-2xl bg-white border border-[#E8E5F2] p-6 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                <div>
+                  <label className="block text-xs font-semibold text-[#120D1F] mb-1">Nom</label>
+                  <input required value={stfName} onChange={(e) => setStfName(e.target.value)} placeholder="Prénom Nom" className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#120D1F] mb-1">Rôle</label>
+                  <input value={stfRole} onChange={(e) => setStfRole(e.target.value)} placeholder="Coiffeur, Barbier..." className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#120D1F] mb-1">Date d’empêchement</label>
+                  <input type="date" value={unavDate} onChange={(e) => setUnavDate(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm font-mono" />
+                </div>
+                <button type="submit" className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-sm font-semibold cursor-pointer">
+                  <Plus className="w-4 h-4" /> Ajouter
+                </button>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#120D1F] mb-1">Rôle</label>
-                <input value={stfRole} onChange={(e) => setStfRole(e.target.value)} placeholder="Coiffeur, Barbier..." className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm" />
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div>
+                  <label className="text-[#5E5475] block mb-1">Début journée</label>
+                  <input type="time" value={stfWorkStart} onChange={(e) => setStfWorkStart(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-2.5 py-2 font-mono" />
+                </div>
+                <div>
+                  <label className="text-[#5E5475] block mb-1">Fin journée</label>
+                  <input type="time" value={stfWorkEnd} onChange={(e) => setStfWorkEnd(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-2.5 py-2 font-mono" />
+                </div>
+                <div>
+                  <label className="text-[#5E5475] block mb-1">Début pause</label>
+                  <input type="time" value={stfBreakStart} onChange={(e) => setStfBreakStart(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-2.5 py-2 font-mono" />
+                </div>
+                <div>
+                  <label className="text-[#5E5475] block mb-1">Fin pause</label>
+                  <input type="time" value={stfBreakEnd} onChange={(e) => setStfBreakEnd(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-2.5 py-2 font-mono" />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#120D1F] mb-1">Date d’empêchement à gérer</label>
-                <input type="date" value={unavDate} onChange={(e) => setUnavDate(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm font-mono" />
-              </div>
-              <button type="submit" className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-4 py-2.5 text-sm font-semibold cursor-pointer">
-                <Plus className="w-4 h-4" /> Ajouter
-              </button>
             </form>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -983,6 +1222,10 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
                     <div>
                       <p className="font-bold text-sm text-[#120D1F]">{m.name}</p>
                       <p className="text-xs text-[#6D28D9]">{m.role}</p>
+                      <p className="text-[11px] text-[#5E5475] font-mono mt-0.5">
+                        {m.workStart || '09:00'}–{m.workEnd || '19:00'}
+                        {m.breakStart && m.breakEnd ? ` · pause ${m.breakStart}–${m.breakEnd}` : ''}
+                      </p>
                       {(m.unavailableDates || []).length > 0 && (
                         <p className="text-[11px] text-amber-700 mt-1 font-mono">
                           Indispo : {(m.unavailableDates || []).join(', ')}
@@ -1097,11 +1340,95 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
               <label className="block text-xs font-semibold mb-1">Description</label>
               <textarea rows={3} value={editDesc} onChange={(e) => setEditDesc(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm" />
             </div>
-            {settingsSaved && <p className="text-xs font-semibold text-emerald-700">Profil mis à jour.</p>}
+
+            <div className="pt-4 border-t border-[#E8E5F2] space-y-3">
+              <h3 className="font-display font-bold text-sm text-[#120D1F]">Règles de réservation & annulation</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold mb-1">Délai min. annulation (h)</label>
+                  <input type="number" min="0" max="168" value={editCancelHours} onChange={(e) => setEditCancelHours(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 font-mono" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Temps préparation (min)</label>
+                  <input type="number" min="0" max="60" value={editPrepBuffer} onChange={(e) => setEditPrepBuffer(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 font-mono" />
+                </div>
+                <label className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F6FB] border border-[#E8E5F2] px-3 py-2 mt-4 sm:mt-5 cursor-pointer">
+                  <span>Modification en ligne</span>
+                  <input type="checkbox" checked={editAllowMod} onChange={(e) => setEditAllowMod(e.target.checked)} className="w-4 h-4 accent-[#6D28D9]" />
+                </label>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-[#E8E5F2] space-y-3">
+              <div className="flex items-center gap-2">
+                <Headphones className="w-4 h-4 text-[#6D28D9]" />
+                <h3 className="font-display font-bold text-sm text-[#120D1F]">
+                  Paramètres Bookly Voice du salon (100 % Internet VoIP)
+                </h3>
+              </div>
+              <p className="text-[11px] text-[#5E5475]">
+                Actif uniquement si le Super Admin a activé Bookly Voice et configuré LiveKit/Gemini côté serveur.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <label className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F6FB] border border-[#E8E5F2] p-3 cursor-pointer">
+                  <span>Activer Bookly Voice pour ce salon</span>
+                  <input type="checkbox" checked={voiceEnabled} onChange={(e) => setVoiceEnabled(e.target.checked)} className="w-4 h-4 accent-[#6D28D9]" />
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F6FB] border border-[#E8E5F2] p-3 cursor-pointer">
+                  <span>Appel sur nouvelle réservation</span>
+                  <input type="checkbox" checked={voiceOnNew} onChange={(e) => setVoiceOnNew(e.target.checked)} className="w-4 h-4 accent-[#6D28D9]" />
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F6FB] border border-[#E8E5F2] p-3 cursor-pointer">
+                  <span>Rappel client 30 min avant</span>
+                  <input type="checkbox" checked={voice30mClient} onChange={(e) => setVoice30mClient(e.target.checked)} className="w-4 h-4 accent-[#6D28D9]" />
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F6FB] border border-[#E8E5F2] p-3 cursor-pointer">
+                  <span>Rappel salon 30 min avant</span>
+                  <input type="checkbox" checked={voice30mSalon} onChange={(e) => setVoice30mSalon(e.target.checked)} className="w-4 h-4 accent-[#6D28D9]" />
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F6FB] border border-[#E8E5F2] p-3 cursor-pointer">
+                  <span>Appel si empêchement coiffeur</span>
+                  <input type="checkbox" checked={voiceOnUnav} onChange={(e) => setVoiceOnUnav(e.target.checked)} className="w-4 h-4 accent-[#6D28D9]" />
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F6FB] border border-[#E8E5F2] p-3">
+                  <span>Langue des appels</span>
+                  <select value={voiceLang} onChange={(e) => setVoiceLang(e.target.value as 'fr' | 'en' | 'es')} className="rounded-lg border border-[#D4CDEE] bg-white px-2 py-1 text-xs">
+                    <option value="fr">Français</option>
+                    <option value="en">English</option>
+                    <option value="es">Español</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            {settingsSaved && <p className="text-xs font-semibold text-emerald-700">Profil et paramètres mis à jour.</p>}
             <button type="submit" className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-5 py-2.5 text-sm font-semibold cursor-pointer">
               Enregistrer les modifications
             </button>
           </form>
+        )}
+
+        {tab === 'calls' && (
+          <BooklyCallPanel
+            user={user}
+            title="BOOKLY CALL — Appeler vos clients (WebRTC)"
+            contacts={(() => {
+              const map = new Map<string, CallContactOption>();
+              for (const bk of bookings) {
+                if (bk.clientId && bk.clientId !== user.uid && !map.has(bk.clientId)) {
+                  map.set(bk.clientId, {
+                    uid: bk.clientId,
+                    name: bk.clientName || 'Client Bookly',
+                    subtitle: `${bk.serviceName} · ${bk.date} à ${bk.time}`,
+                    salonId: salon.id,
+                    salonName: salon.name,
+                    bookingId: bk.id,
+                  });
+                }
+              }
+              return Array.from(map.values()).slice(0, 30);
+            })()}
+          />
         )}
 
         {tab === 'subscription' && (
@@ -1150,6 +1477,77 @@ export const SalonDashboard: React.FC<SalonDashboardProps> = ({
         onSubscribe={handleSubscribeClick}
         onContinueWithout={handleDeclinePhase2}
       />
+
+      {delayTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0714]/75 backdrop-blur-sm p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await reportSalonDelay(delayTarget, Number(delayMinInput) || 10, delayMsgInput);
+              setDelayTarget(null);
+              setAntiWaitMsg('Retard signalé et client notifié immédiatement.');
+              onBookingsChanged();
+            }}
+            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-[#E8E5F2] space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-lg text-[#120D1F]">Signaler un retard</h3>
+              <button type="button" onClick={() => setDelayTarget(null)} className="p-1.5 rounded-lg hover:bg-[#F5F3FF] cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-[#5E5475]">
+              Client : {delayTarget.clientName} ({delayTarget.ticketCode})
+            </p>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Retard estimé (minutes)</label>
+              <input type="number" min="1" max="240" value={delayMinInput} onChange={(e) => setDelayMinInput(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 text-sm font-mono" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Message pour le client</label>
+              <textarea rows={2} value={delayMsgInput} onChange={(e) => setDelayMsgInput(e.target.value)} placeholder="Nous terminons la prestation précédente..." className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 text-sm" />
+            </div>
+            <button type="submit" className="w-full rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-semibold py-2.5 text-sm cursor-pointer">
+              Prévenir le client
+            </button>
+          </form>
+        </div>
+      )}
+
+      {proposeTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0714]/75 backdrop-blur-sm p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await proposeAlternativeSlot(proposeTarget, propDate, propTime);
+              setProposeTarget(null);
+              setAntiWaitMsg('Nouveau créneau proposé au client.');
+              onBookingsChanged();
+            }}
+            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-[#E8E5F2] space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-lg text-[#120D1F]">Proposer un nouveau créneau</h3>
+              <button type="button" onClick={() => setProposeTarget(null)} className="p-1.5 rounded-lg hover:bg-[#F5F3FF] cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1">Date proposée</label>
+                <input type="date" required min={new Date().toISOString().slice(0, 10)} value={propDate} onChange={(e) => setPropDate(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 text-sm font-mono" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Heure proposée</label>
+                <input type="time" required value={propTime} onChange={(e) => setPropTime(e.target.value)} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 text-sm font-mono" />
+              </div>
+            </div>
+            <button type="submit" className="w-full rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold py-2.5 text-sm cursor-pointer">
+              Envoyer la proposition au client
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

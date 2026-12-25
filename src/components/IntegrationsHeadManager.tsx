@@ -14,6 +14,11 @@ export const DEFAULT_INTEGRATIONS_CONFIG: IntegrationsConfig = {
   monetagVerificationCode: '',
   monetagZoneId: '',
   monetagEnabled: false,
+  adsEnabled: true,
+  adRotationSeconds: 30,
+  adTopBannerEnabled: true,
+  adBottomBannerEnabled: true,
+  adActiveNetworks: ['hilltopads', 'bauval', 'monetag'],
   consentBannerEnabled: true,
   customMetaTags: [],
 };

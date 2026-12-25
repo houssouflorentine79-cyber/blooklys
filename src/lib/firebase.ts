@@ -1,9 +1,38 @@
 import { initializeApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+
+let appCheckActive = false;
+let appCheckError: string | null = null;
+const recaptchaSiteKey =
+  typeof import.meta !== 'undefined'
+    ? String((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_RECAPTCHA_SITE_KEY || '').trim()
+    : '';
+
+if (typeof window !== 'undefined' && recaptchaSiteKey) {
+  try {
+    initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+    appCheckActive = true;
+  } catch (err) {
+    appCheckError = err instanceof Error ? err.message : 'App Check init error';
+  }
+}
+
+export function getAppCheckStatus(): { configured: boolean; active: boolean; error: string | null } {
+  return {
+    configured: Boolean(recaptchaSiteKey),
+    active: appCheckActive,
+    error: appCheckError,
+  };
+}
+
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();

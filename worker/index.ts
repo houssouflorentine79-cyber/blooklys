@@ -1,6 +1,21 @@
 // Native Cloudflare Workers API handler for BOOKLY (Vite + React + Firebase architecture)
 // Keeps full parity with server.ts without Express or Node-only runtime assumptions.
 
+import { BooklyCallRoom } from './callDurableObject';
+import {
+  buildIceConfig,
+  checkRateLimit,
+  signEphemeralCallToken,
+  verifyFirebaseIdToken,
+} from './firebaseJwt';
+
+export { BooklyCallRoom };
+
+interface DurableObjectNamespaceLike {
+  idFromName: (name: string) => unknown;
+  get: (id: unknown) => { fetch: (req: Request) => Promise<Response> };
+}
+
 interface AssetsBinding {
   fetch: (request: Request | URL | string) => Promise<Response>;
 }
@@ -11,6 +26,7 @@ interface R2BucketLike {
 
 export interface Env {
   ASSETS: AssetsBinding;
+  CALL_ROOMS?: DurableObjectNamespaceLike;
   BOOKLY_MEDIA?: R2BucketLike;
   B2_ENDPOINT?: string;
   B2_REGION?: string;
@@ -23,12 +39,27 @@ export interface Env {
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_SUBSCRIPTION_PRICE_EUR?: string;
   APP_URL?: string;
+  GEMINI_API_KEY?: string;
+  LIVEKIT_URL?: string;
+  LIVEKIT_API_KEY?: string;
+  LIVEKIT_API_SECRET?: string;
+  TURN_SERVER_URL?: string;
+  TURN_STATIC_SECRET?: string;
+  TURN_USERNAME?: string;
+  TURN_CREDENTIAL?: string;
+  CLOUDFLARE_TURN_KEY_ID?: string;
+  CLOUDFLARE_TURN_API_TOKEN?: string;
+  CALL_SIGNING_SECRET?: string;
+  FIREBASE_PROJECT_ID?: string;
+  FCM_SERVER_KEY?: string;
+  APNS_VOIP_KEY_ID?: string;
+  APNS_VOIP_TEAM_ID?: string;
 }
 
 const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(self)',
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=(self)',
   'X-Frame-Options': 'SAMEORIGIN',
 };
 
@@ -121,13 +152,51 @@ export default {
       });
     }
 
-    // Health check
+    // Health check (non-secret runtime & service readiness summary)
     if (pathname === '/api/health' && method === 'GET') {
+      const voiceReady = Boolean(
+        env.LIVEKIT_URL?.trim() && env.LIVEKIT_API_KEY?.trim() && env.LIVEKIT_API_SECRET?.trim(),
+      );
       return jsonResponse({
         status: 'ok',
         service: 'bookly-worker-api',
         runtime: 'cloudflare-workers',
         timestamp: new Date().toISOString(),
+        readiness: {
+          storageB2: isB2Configured(env),
+          storageR2: Boolean(env.BOOKLY_MEDIA),
+          paymentsStripe: Boolean(env.STRIPE_SECRET_KEY?.trim()),
+          aiGemini: Boolean(env.GEMINI_API_KEY?.trim()),
+          voipLivekit: voiceReady,
+          gsmFallback: false,
+        },
+      });
+    }
+
+    // Centralized automation queue readiness status
+    if (pathname === '/api/automations/queue-status' && method === 'GET') {
+      return jsonResponse({
+        ok: true,
+        engine: 'bookly-idempotent-queue',
+        persistenceCollection: 'automationJobs',
+        defaultMaxAttempts: 3,
+        idempotencyMode: 'deterministic_doc_key',
+        supportedEvents: [
+          'booking_created',
+          'booking_confirmed',
+          'booking_cancelled',
+          'booking_modified',
+          'reminder_30m',
+          'client_arrived',
+          'client_late',
+          'salon_delay',
+          'staff_unavailable',
+          'call_missed',
+          'client_response',
+        ],
+        backgroundWorkerNote:
+          'Pour l’exécution serveur garantie hors navigateur, connectez Firebase Cloud Functions v2 ou Google Cloud Run.',
+        checkedAt: new Date().toISOString(),
       });
     }
 
@@ -475,6 +544,248 @@ export default {
         sandboxMode: 'iframe-isolated-no-same-origin',
         errors,
       });
+    }
+
+    // Bookly Voice readiness status (100% Internet VoIP only, zero GSM fallback)
+    if (pathname === '/api/voice/status' && method === 'GET') {
+      const geminiConfigured = Boolean(env.GEMINI_API_KEY?.trim());
+      const livekitConfigured = Boolean(
+        env.LIVEKIT_URL?.trim() && env.LIVEKIT_API_KEY?.trim() && env.LIVEKIT_API_SECRET?.trim(),
+      );
+      const turnConfigured = Boolean(env.TURN_SERVER_URL?.trim());
+      const fcmConfigured = Boolean(env.FCM_SERVER_KEY?.trim());
+      const apnsVoipConfigured = Boolean(env.APNS_VOIP_KEY_ID?.trim() && env.APNS_VOIP_TEAM_ID?.trim());
+
+      return jsonResponse({
+        ok: true,
+        assistantName: 'BOOKLY VOICE',
+        transport: 'voip_webrtc_only',
+        gsmFallback: false,
+        geminiConfigured,
+        livekitConfigured,
+        turnConfigured,
+        fcmConfigured,
+        apnsVoipConfigured,
+        closedAppRingingReady: livekitConfigured && (fcmConfigured || apnsVoipConfigured),
+        missingVars: [
+          !geminiConfigured && 'GEMINI_API_KEY',
+          !env.LIVEKIT_URL?.trim() && 'LIVEKIT_URL',
+          !env.LIVEKIT_API_KEY?.trim() && 'LIVEKIT_API_KEY',
+          !env.LIVEKIT_API_SECRET?.trim() && 'LIVEKIT_API_SECRET',
+          !turnConfigured && 'TURN_SERVER_URL',
+          !fcmConfigured && 'FCM_SERVER_KEY',
+          !apnsVoipConfigured && 'APNS_VOIP_KEY_ID / APNS_VOIP_TEAM_ID',
+        ].filter(Boolean),
+        costEstimatesEur: {
+          voipPerMinute: 0.008,
+          aiConversationalPerMinute: 0.025,
+          estimatedPer30sReminderCall: 0.02,
+          note: 'Estimations indicatives (LiveKit Cloud + STUN/TURN + IA vocale). Aucun coût externe tant que les clés serveur ne sont pas activées.',
+        },
+      });
+    }
+
+    if (pathname === '/api/voice/call/dispatch' && method === 'POST') {
+      const parsed = await readJsonSafe(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.data;
+      const livekitReady = Boolean(
+        env.LIVEKIT_URL?.trim() && env.LIVEKIT_API_KEY?.trim() && env.LIVEKIT_API_SECRET?.trim(),
+      );
+      if (!body.enabled) {
+        return jsonResponse({ ok: false, status: 'failed', gsmFallback: false, error: 'Bookly Voice est désactivé.' });
+      }
+      if (!body.voiceConsent && body.targetRole !== 'salon') {
+        return jsonResponse({ ok: false, status: 'consent_denied', gsmFallback: false, error: 'Consentement vocal non accordé.' });
+      }
+      if (body.deviceOnline === false) {
+        return jsonResponse({ ok: false, status: 'offline_device', gsmFallback: false, error: 'Appareil hors ligne (aucun appel GSM).' });
+      }
+      if (!livekitReady) {
+        return jsonResponse({
+          ok: false,
+          status: 'voip_not_configured',
+          transport: 'voip_webrtc',
+          gsmFallback: false,
+          error: 'Configurez LIVEKIT_URL, LIVEKIT_API_KEY et LIVEKIT_API_SECRET dans vos secrets serveur Cloudflare.',
+        });
+      }
+      return jsonResponse({
+        ok: false,
+        status: 'queued',
+        transport: 'voip_webrtc',
+        gsmFallback: false,
+        error: 'Clés LiveKit détectées : connectez les webhooks et jetons PushKit/FCM natifs.',
+      }, 501);
+    }
+
+    if (pathname === '/api/automations/dispatch' && method === 'POST') {
+      const parsed = await readJsonSafe(request);
+      if (!parsed.ok) return parsed.response;
+      return jsonResponse({
+        ok: true,
+        eventType: String(parsed.data.eventType || ''),
+        idempotencyKey: String(parsed.data.idempotencyKey || ''),
+        status: 'processed',
+        processedAt: new Date().toISOString(),
+      });
+    }
+
+    // ==================== BOOKLY CALL — PROPRIETARY WEBRTC VoIP ====================
+
+    if (pathname === '/api/calls/status' && method === 'GET') {
+      const hasDurableObjects = Boolean(env.CALL_ROOMS);
+      const hasSigningSecret = Boolean(env.CALL_SIGNING_SECRET && env.CALL_SIGNING_SECRET.trim().length >= 16);
+      const hasCfTurn = Boolean(env.CLOUDFLARE_TURN_KEY_ID?.trim() && env.CLOUDFLARE_TURN_API_TOKEN?.trim());
+      const hasCoturnRest = Boolean(env.TURN_SERVER_URL?.trim() && env.TURN_STATIC_SECRET?.trim());
+      const hasLegacyTurn = Boolean(
+        env.TURN_SERVER_URL?.trim() && env.TURN_USERNAME?.trim() && env.TURN_CREDENTIAL?.trim(),
+      );
+      const turnConfigured = hasCfTurn || hasCoturnRest || hasLegacyTurn;
+      const fcmConfigured = Boolean(env.FCM_SERVER_KEY?.trim());
+      return jsonResponse({
+        ok: true,
+        service: 'bookly-call',
+        transport: 'webrtc_p2p_with_optional_turn',
+        gsmFallback: false,
+        signalingEngine: hasDurableObjects ? 'cloudflare_durable_objects' : 'firestore_realtime_fallback',
+        durableObjectsReady: hasDurableObjects,
+        ephemeralTokenReady: hasSigningSecret,
+        stunReady: true,
+        turnConfigured,
+        turnProvider: hasCfTurn ? 'cloudflare_turn' : hasCoturnRest ? 'coturn_rest' : hasLegacyTurn ? 'static_env' : 'none',
+        fcmConfigured,
+        closedAppRingingReady: false,
+        closedAppNote:
+          'Une notification push FCM ne constitue pas un appel. L’empaquetage Android natif (Telecom / ConnectionService) et un test sur téléphone réel sont requis.',
+      });
+    }
+
+    if (pathname === '/api/calls/ice-config' && method === 'GET') {
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearer) {
+        return jsonResponse({ ok: false, error: 'Authentification Firebase requise.' }, 401);
+      }
+      try {
+        await verifyFirebaseIdToken(bearer, env.FIREBASE_PROJECT_ID || 'jittery-gauge-jdrm3');
+      } catch (err) {
+        return jsonResponse({ ok: false, error: err instanceof Error ? err.message : 'Jeton invalide.' }, 401);
+      }
+      const iceConfig = await buildIceConfig(env);
+      return jsonResponse({ ok: true, ...iceConfig });
+    }
+
+    if (pathname === '/api/calls/session' && method === 'POST') {
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearer) {
+        return jsonResponse({ ok: false, error: 'Authentification Firebase obligatoire pour lancer un appel.' }, 401);
+      }
+      let identity;
+      try {
+        identity = await verifyFirebaseIdToken(bearer, env.FIREBASE_PROJECT_ID || 'jittery-gauge-jdrm3');
+      } catch (err) {
+        return jsonResponse({ ok: false, error: err instanceof Error ? err.message : 'Identité non vérifiée.' }, 401);
+      }
+
+      const limitRes = checkRateLimit(`call_init:${identity.uid}`, 12, 60 * 1000);
+      if (!limitRes.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Trop d’appels initiés. Réessayez dans ${limitRes.retryAfterSec} s.` },
+          429,
+        );
+      }
+
+      const parsed = await readJsonSafe(request);
+      if (!parsed.ok) return parsed.response;
+      const calleeId = String(parsed.data.calleeId || '').trim();
+      const salonId = String(parsed.data.salonId || '').trim().slice(0, 128);
+      const requestedCallId = String(parsed.data.callId || '').trim();
+      if (!calleeId || !/^[a-zA-Z0-9_-]{3,128}$/.test(calleeId)) {
+        return jsonResponse({ ok: false, error: 'Destinataire invalide.' }, 400);
+      }
+      if (calleeId === identity.uid) {
+        return jsonResponse({ ok: false, error: 'Impossible de vous appeler vous-même.' }, 400);
+      }
+
+      const callId =
+        requestedCallId && /^[a-zA-Z0-9_-]{6,128}$/.test(requestedCallId)
+          ? requestedCallId
+          : `call_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+
+      const signingSecret = env.CALL_SIGNING_SECRET?.trim() || '';
+      const hasDO = Boolean(env.CALL_ROOMS && signingSecret.length >= 16);
+      const iceConfig = await buildIceConfig(env);
+
+      if (!hasDO) {
+        return jsonResponse({
+          ok: true,
+          callId,
+          callerUid: identity.uid,
+          calleeUid: calleeId,
+          roomType: 'p2p_1to1',
+          signalingMode: 'firestore_fallback',
+          wsUrl: null,
+          callerToken: null,
+          iceConfig,
+          note: 'Durable Object ou CALL_SIGNING_SECRET non configuré : signalisation relayée par Firestore sécurisé.',
+        });
+      }
+
+      const callerToken = await signEphemeralCallToken(
+        {
+          callId,
+          uid: identity.uid,
+          peerUid: calleeId,
+          role: 'caller',
+          salonId: salonId || undefined,
+          roomType: 'p2p_1to1',
+        },
+        signingSecret,
+        900,
+      );
+      const calleeToken = await signEphemeralCallToken(
+        {
+          callId,
+          uid: calleeId,
+          peerUid: identity.uid,
+          role: 'callee',
+          salonId: salonId || undefined,
+          roomType: 'p2p_1to1',
+        },
+        signingSecret,
+        900,
+      );
+
+      const wsScheme = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsBase = `${wsScheme}//${url.host}/api/calls/ws?callId=${encodeURIComponent(callId)}`;
+
+      return jsonResponse({
+        ok: true,
+        callId,
+        callerUid: identity.uid,
+        calleeUid: calleeId,
+        roomType: 'p2p_1to1',
+        signalingMode: 'cloudflare_durable_objects',
+        wsUrl: `${wsBase}&token=${encodeURIComponent(callerToken.token)}`,
+        callerToken: callerToken.token,
+        calleeToken: calleeToken.token,
+        expiresAt: callerToken.expiresAt,
+        iceConfig,
+      });
+    }
+
+    if (pathname === '/api/calls/ws' && method === 'GET') {
+      if (!env.CALL_ROOMS) {
+        return jsonResponse({ ok: false, error: 'Durable Objects CALL_ROOMS non activé sur cet environnement.' }, 503);
+      }
+      const callId = url.searchParams.get('callId') || '';
+      if (!/^[a-zA-Z0-9_-]{6,128}$/.test(callId)) {
+        return jsonResponse({ ok: false, error: 'Identifiant de salle invalide.' }, 400);
+      }
+      const stub = env.CALL_ROOMS.get(env.CALL_ROOMS.idFromName(callId));
+      return stub.fetch(request);
     }
 
     return jsonResponse({ ok: false, error: 'Route API introuvable.' }, 404);

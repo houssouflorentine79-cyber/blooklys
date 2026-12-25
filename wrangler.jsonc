@@ -12,7 +12,21 @@
   },
   "observability": {
     "enabled": true
-  }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CALL_ROOMS",
+        "class_name": "BooklyCallRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["BooklyCallRoom"]
+    }
+  ]
   // Optionnel — Cloudflare R2 (à activer seulement après création du bucket et autorisation) :
   // ,"r2_buckets": [
   //   {

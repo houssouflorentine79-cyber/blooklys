@@ -38,11 +38,15 @@ import {
   TrendingUp,
   Users,
   Database,
+  Flag,
+  Headphones,
   KeyRound,
   RefreshCw,
+  Zap,
 } from 'lucide-react';
-import { db, testConnection } from '../lib/firebase';
+import { db, getAppCheckStatus, testConnection } from '../lib/firebase';
 import {
+  DEFAULT_VOICE_CONFIG,
   deleteSalonAndSubcollections,
   deleteTestSalons,
   exportCsv,
@@ -55,15 +59,23 @@ import type {
   Advertisement,
   AppView,
   AuditLog,
+  AutomationJob,
   Booking,
   CustomMetaTag,
   IntegrationsConfig,
+  PartnerAdNetworkId,
   PaymentRecord,
   PlatformConfig,
   Salon,
+  SalonReport,
   UserProfile,
+  VoiceCallRecord,
+  VoiceGlobalConfig,
 } from '../types/bookly';
 import { BooklyLogo } from '../components/BooklyLogo';
+import { BooklyVoicePanel } from '../components/BooklyVoicePanel';
+import { BooklyCallPanel, type CallContactOption } from '../components/BooklyCallPanel';
+import { clearAdErrorLogs, getAdErrorLogs, type AdErrorLogEntry } from '../components/HilltopBanner';
 
 interface SuperAdminDashboardProps {
   admin: UserProfile;
@@ -92,7 +104,19 @@ interface B2StorageMeta {
   updatedBy?: string;
 }
 
-type AdminTab = 'overview' | 'salons' | 'users' | 'bookings' | 'ads' | 'integrations' | 'payments' | 'phases' | 'activity' | 'config';
+type AdminTab =
+  | 'overview'
+  | 'salons'
+  | 'users'
+  | 'bookings'
+  | 'voice'
+  | 'automations'
+  | 'ads'
+  | 'integrations'
+  | 'payments'
+  | 'phases'
+  | 'activity'
+  | 'config';
 
 const ALL_AD_PAGES: Array<{ id: AdPage; label: string }> = [
   { id: 'home', label: 'Accueil' },
@@ -116,6 +140,14 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [bookingsList, setBookingsList] = useState<Booking[]>([]);
   const [paymentsList, setPaymentsList] = useState<PaymentRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [voiceConfig, setVoiceConfig] = useState<VoiceGlobalConfig>(DEFAULT_VOICE_CONFIG);
+  const [voiceCalls, setVoiceCalls] = useState<VoiceCallRecord[]>([]);
+  const [automationJobs, setAutomationJobs] = useState<AutomationJob[]>([]);
+  const [reportsList, setReportsList] = useState<SalonReport[]>([]);
+  const [voiceSaving, setVoiceSaving] = useState(false);
+  const [voiceMsg, setVoiceMsg] = useState<string | null>(null);
+  const [voiceErr, setVoiceErr] = useState<string | null>(null);
+  const [voiceTestingCall, setVoiceTestingCall] = useState(false);
   const [b2Status, setB2Status] = useState<{
     configured: boolean;
     b2Configured?: boolean;
@@ -185,6 +217,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [monetagCode, setMonetagCode] = useState(integrationsConfig.monetagVerificationCode || '');
   const [monetagZoneId, setMonetagZoneId] = useState(integrationsConfig.monetagZoneId || '');
   const [monetagEnabled, setMonetagEnabled] = useState(Boolean(integrationsConfig.monetagEnabled));
+  const [adsEnabled, setAdsEnabled] = useState(integrationsConfig.adsEnabled !== false);
+  const [adRotationSeconds, setAdRotationSeconds] = useState(String(integrationsConfig.adRotationSeconds ?? 30));
+  const [adTopBannerEnabled, setAdTopBannerEnabled] = useState(integrationsConfig.adTopBannerEnabled !== false);
+  const [adBottomBannerEnabled, setAdBottomBannerEnabled] = useState(integrationsConfig.adBottomBannerEnabled !== false);
+  const [adActiveNetworks, setAdActiveNetworks] = useState<PartnerAdNetworkId[]>(
+    integrationsConfig.adActiveNetworks && integrationsConfig.adActiveNetworks.length > 0
+      ? integrationsConfig.adActiveNetworks
+      : ['hilltopads', 'bauval', 'monetag'],
+  );
+  const [adErrorLogs, setAdErrorLogs] = useState<AdErrorLogEntry[]>(() => getAdErrorLogs());
   const [confirmDeleteSalonId, setConfirmDeleteSalonId] = useState<string | null>(null);
   const [consentBannerEnabled, setConsentBannerEnabled] = useState(
     integrationsConfig.consentBannerEnabled !== false,
@@ -214,6 +256,15 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     setMonetagCode(integrationsConfig.monetagVerificationCode || '');
     setMonetagZoneId(integrationsConfig.monetagZoneId || '');
     setMonetagEnabled(Boolean(integrationsConfig.monetagEnabled));
+    setAdsEnabled(integrationsConfig.adsEnabled !== false);
+    setAdRotationSeconds(String(integrationsConfig.adRotationSeconds ?? 30));
+    setAdTopBannerEnabled(integrationsConfig.adTopBannerEnabled !== false);
+    setAdBottomBannerEnabled(integrationsConfig.adBottomBannerEnabled !== false);
+    setAdActiveNetworks(
+      integrationsConfig.adActiveNetworks && integrationsConfig.adActiveNetworks.length > 0
+        ? integrationsConfig.adActiveNetworks
+        : ['hilltopads', 'bauval', 'monetag'],
+    );
     setConsentBannerEnabled(integrationsConfig.consentBannerEnabled !== false);
     setCustomTags(integrationsConfig.customMetaTags || []);
   }, [integrationsConfig]);
@@ -233,10 +284,14 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       getDocs(collection(db, 'bookings')),
       getDocs(collection(db, 'payments')),
       getDocs(collection(db, 'auditLogs')),
+      getDocs(queryOrCollection('voiceCalls')),
+      getDocs(queryOrCollection('automationJobs')),
+      getDocs(queryOrCollection('reports')),
       fetch('/api/storage/status').then((r) => r.json()).catch(() => null),
       fetch('/api/payments/status').then((r) => r.json()).catch(() => null),
       getDoc(doc(db, 'config', 'storage')).catch(() => null),
-    ]).then(([uSnap, bSnap, pSnap, lSnap, b2, strp, storageSnap]) => {
+      getDoc(doc(db, 'config', 'voice')).catch(() => null),
+    ]).then(([uSnap, bSnap, pSnap, lSnap, vcSnap, ajSnap, rpSnap, b2, strp, storageSnap, voiceSnap]) => {
       setUsersList(uSnap.docs.map((d) => ({ ...(d.data() as UserProfile) })));
       setBookingsList(bSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Booking, 'id'>) })));
       setPaymentsList(pSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentRecord, 'id'>) })));
@@ -245,6 +300,24 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           .map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) }))
           .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
       );
+      setVoiceCalls(
+        vcSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<VoiceCallRecord, 'id'>) }))
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+      );
+      setAutomationJobs(
+        ajSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<AutomationJob, 'id'>) }))
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+      );
+      setReportsList(
+        rpSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<SalonReport, 'id'>) }))
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+      );
+      if (voiceSnap && voiceSnap.exists()) {
+        setVoiceConfig({ ...DEFAULT_VOICE_CONFIG, ...(voiceSnap.data() as Partial<VoiceGlobalConfig>) });
+      }
       if (b2) setB2Status(b2);
       if (strp) setStripeStatus(strp);
 
@@ -277,6 +350,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       }
     });
   }, []);
+
+  function queryOrCollection(col: string) {
+    return collection(db, col);
+  }
 
   const stats = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
@@ -747,6 +824,9 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       return;
     }
 
+    const cleanRotation = Math.max(10, Math.min(300, Math.round(Number(adRotationSeconds) || 30)));
+    setAdRotationSeconds(String(cleanRotation));
+
     setIntSaving(true);
     try {
       const payload: IntegrationsConfig = {
@@ -761,6 +841,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         monetagVerificationCode: cleanMonetagCode,
         monetagZoneId: cleanMonetagZone,
         monetagEnabled,
+        adsEnabled,
+        adRotationSeconds: cleanRotation,
+        adTopBannerEnabled,
+        adBottomBannerEnabled,
+        adActiveNetworks,
         consentBannerEnabled,
         customMetaTags: customTags.slice(0, 15),
         updatedAt: new Date().toISOString(),
@@ -771,7 +856,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         admin.uid,
         admin.email,
         'integrations_updated',
-        `Intégrations mises à jour (GSC: ${gscEnabled ? 'ON' : 'OFF'}, GA4: ${ga4Enabled ? 'ON' : 'OFF'}, Meta: ${metaPixelEnabled ? 'ON' : 'OFF'}, HilltopAds: ${hilltopEnabled ? 'ON' : 'OFF'})`,
+        `Intégrations mises à jour (GSC: ${gscEnabled ? 'ON' : 'OFF'}, Pubs: ${adsEnabled ? `${cleanRotation}s` : 'OFF'}, Régies: ${adActiveNetworks.join('/') || 'aucune'})`,
       );
       setIntSavedMsg('Configuration enregistrée et appliquée immédiatement sans redéploiement.');
       onRefreshAll();
@@ -782,11 +867,101 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     }
   };
 
+  const handleSaveVoiceConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVoiceSaving(true);
+    setVoiceMsg(null);
+    setVoiceErr(null);
+    try {
+      const payload: VoiceGlobalConfig = {
+        ...voiceConfig,
+        reminderMinutesBefore: Math.max(5, Math.min(240, Number(voiceConfig.reminderMinutesBefore) || 30)),
+        maxBudgetEur: Math.max(0, Math.min(100000, Number(voiceConfig.maxBudgetEur) || 0)),
+        maxRetries: Math.max(0, Math.min(5, Number(voiceConfig.maxRetries) || 0)),
+        retentionDays: Math.max(0, Math.min(365, Number(voiceConfig.retentionDays) || 30)),
+        updatedAt: new Date().toISOString(),
+        updatedBy: admin.uid,
+      };
+      await setDoc(doc(db, 'config', 'voice'), payload);
+      setVoiceConfig(payload);
+      await logAdminAction(
+        admin.uid,
+        admin.email,
+        'voice_config_updated',
+        `Bookly Voice ${payload.enabled ? 'activé' : 'en pause'} (budget max ${payload.maxBudgetEur} €, ${payload.allowedHoursStart}–${payload.allowedHoursEnd})`,
+      );
+      setVoiceMsg('Configuration Bookly Voice enregistrée dans Firestore.');
+    } catch (err) {
+      setVoiceErr(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde.');
+    } finally {
+      setVoiceSaving(false);
+    }
+  };
+
+  const handleDispatchTestVoipCall = async () => {
+    setVoiceTestingCall(true);
+    setVoiceMsg(null);
+    setVoiceErr(null);
+    try {
+      const idempotencyKey = `admin_test_${Date.now()}`;
+      const res = await fetch('/api/voice/call/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idempotencyKey,
+          targetRole: 'salon',
+          triggerEvent: 'admin_test_voip',
+          voiceEnabled: voiceConfig.enabled,
+          recipientConsent: true,
+          recipientOnline: true,
+          currentSpendEur: voiceConfig.currentSpendEur,
+          maxBudgetEur: voiceConfig.maxBudgetEur,
+          allowedHoursStart: voiceConfig.allowedHoursStart,
+          allowedHoursEnd: voiceConfig.allowedHoursEnd,
+          language: voiceConfig.defaultLanguage,
+        }),
+      });
+      const data = await res.json();
+      const now = new Date().toISOString();
+      const record: Omit<VoiceCallRecord, 'id'> = {
+        salonId: salons[0]?.id || 'platform',
+        salonName: salons[0]?.name || 'Bookly Admin',
+        salonOwnerId: admin.uid,
+        clientId: admin.uid,
+        targetRole: 'salon',
+        triggerEvent: 'admin_test_voip',
+        transport: 'voip_webrtc',
+        provider: 'livekit',
+        status: data.status || (res.ok ? 'queued' : 'voip_not_configured'),
+        durationSec: 0,
+        estimatedCostEur: 0,
+        attemptCount: 1,
+        idempotencyKey,
+        errorMessage: data.error || data.reason || '',
+        createdAt: now,
+        updatedAt: now,
+      };
+      const ref = await addDoc(collection(db, 'voiceCalls'), record);
+      setVoiceCalls((prev) => [{ id: ref.id, ...record }, ...prev]);
+      if (data.ok) {
+        setVoiceMsg(data.message || 'Appel VoIP préparé.');
+      } else {
+        setVoiceErr(data.error || data.reason || `Statut honnête : ${record.status}`);
+      }
+    } catch (err) {
+      setVoiceErr(err instanceof Error ? err.message : 'Erreur réseau lors du test VoIP.');
+    } finally {
+      setVoiceTestingCall(false);
+    }
+  };
+
   const navItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Administration', icon: <Home className="w-4 h-4" /> },
     { id: 'salons', label: 'Salons', icon: <Store className="w-4 h-4" /> },
     { id: 'users', label: 'Utilisateurs', icon: <Users className="w-4 h-4" /> },
     { id: 'bookings', label: 'Réservations', icon: <Calendar className="w-4 h-4" /> },
+    { id: 'voice', label: 'Bookly Voice', icon: <Headphones className="w-4 h-4" /> },
+    { id: 'automations', label: 'Automatisations', icon: <Zap className="w-4 h-4" /> },
     { id: 'ads', label: 'Publicités', icon: <Megaphone className="w-4 h-4" /> },
     { id: 'integrations', label: 'Codes & Intégrations', icon: <Code2 className="w-4 h-4" /> },
     { id: 'payments', label: 'Paiements', icon: <CreditCard className="w-4 h-4" /> },
@@ -1057,7 +1232,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               <div>
                 <h2 className="font-display font-bold text-lg text-[#120D1F]">Gestion des publicités</h2>
                 <p className="text-xs text-[#5E5475]">
-                  Les codes HTML/JS (AdSense, régies externes) sont exécutés dans une iframe isolée sans accès aux cookies ni au DOM Bookly.
+                  Les codes HTML/JS (AdSense, HilltopAds, Monetag) sont exécutés dans une iframe isolée sans accès aux cookies ni au DOM Bookly. Domaines autorisés : <span className="font-mono">untimely-hello.com</span> (y compris zones <span className="font-mono">b/XLVjsyd...</span> &amp; <span className="font-mono">bNXJV.skd...</span>), <span className="font-mono">bauval.org</span>, <span className="font-mono">n6wxm.com</span>, <span className="font-mono">pagead2.googlesyndication.com</span>.
                 </p>
               </div>
               {adError && <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs text-rose-700">{adError}</div>}
@@ -1323,6 +1498,156 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                   ? `<meta name="monetag" content="${monetagCode.trim()}" />`
                   : 'Pour ajouter un code de bannière Monetag, utilisez Publicités → régie Monetag → iframe isolée.'}
               </p>
+            </div>
+
+            {/* Rotation des régies & surveillance des erreurs */}
+            <div className="rounded-2xl bg-white border border-[#E8E5F2] p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display font-bold text-base text-[#120D1F]">
+                    Rotation des régies publicitaires & surveillance
+                  </h3>
+                  <p className="text-xs text-[#5E5475]">
+                    Configurez l’alternance, la fréquence, les emplacements et suivez les erreurs isolées. Les publicités ne bloquent jamais les réservations, paiements, tickets ou appels.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={adsEnabled}
+                    onChange={(e) => setAdsEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#6D28D9]"
+                  />
+                  <span>{adsEnabled ? 'Diffuser' : 'En pause'}</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#120D1F]">
+                    Fréquence d’alternance (secondes)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={300}
+                    value={adRotationSeconds}
+                    onChange={(e) => setAdRotationSeconds(e.target.value)}
+                    className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 text-sm font-mono tabular-nums"
+                  />
+                  <p className="text-[11px] text-[#6B6182] mt-1">Entre 10 et 300 s (défaut : 30 s)</p>
+                </div>
+                <label className="flex items-center gap-2.5 rounded-xl border border-[#E8E5F2] px-3.5 py-2.5 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={adTopBannerEnabled}
+                    onChange={(e) => setAdTopBannerEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#6D28D9]"
+                  />
+                  <span>Bannière haute (pages publiques)</span>
+                </label>
+                <label className="flex items-center gap-2.5 rounded-xl border border-[#E8E5F2] px-3.5 py-2.5 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={adBottomBannerEnabled}
+                    onChange={(e) => setAdBottomBannerEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#6D28D9]"
+                  />
+                  <span>Bannière basse (toutes pages)</span>
+                </label>
+              </div>
+
+              <div>
+                <p className="text-xs font-semibold text-[#120D1F] mb-2">Régies actives dans la rotation</p>
+                <div className="flex flex-wrap gap-3">
+                  {(
+                    [
+                      { id: 'hilltopads', label: 'HilltopAds (300x100)' },
+                      { id: 'bauval', label: 'bauval.org (160x300)' },
+                      { id: 'monetag', label: 'Monetag vignette' },
+                    ] as Array<{ id: PartnerAdNetworkId; label: string }>
+                  ).map((net) => {
+                    const checked = adActiveNetworks.includes(net.id);
+                    return (
+                      <label
+                        key={net.id}
+                        className="inline-flex items-center gap-2 rounded-xl border border-[#E8E5F2] bg-[#F7F6FB] px-3.5 py-2 text-xs font-medium cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setAdActiveNetworks((prev) => Array.from(new Set([...prev, net.id])));
+                            } else {
+                              setAdActiveNetworks((prev) => prev.filter((id) => id !== net.id));
+                            }
+                          }}
+                          className="w-4 h-4 accent-[#6D28D9]"
+                        />
+                        <span>{net.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#E8E5F2] bg-[#F7F6FB] p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#120D1F]">
+                    Surveillance des erreurs publicitaires ({adErrorLogs.length})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAdErrorLogs(getAdErrorLogs())}
+                      className="text-[11px] font-semibold text-[#5B21B6] hover:underline cursor-pointer"
+                    >
+                      Actualiser
+                    </button>
+                    {adErrorLogs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearAdErrorLogs();
+                          setAdErrorLogs([]);
+                        }}
+                        className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        Effacer
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {adErrorLogs.length === 0 ? (
+                  <p className="text-[11px] text-[#5E5475]">
+                    Aucune erreur publicitaire locale détectée. Isolation iframe active (aucun accès aux cookies ni à Firebase).
+                  </p>
+                ) : (
+                  <div className="max-h-32 overflow-y-auto divide-y divide-[#E8E5F2] text-[11px]">
+                    {adErrorLogs.map((entry, idx) => (
+                      <div key={`${entry.timestamp}-${idx}`} className="py-1.5 flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          <strong className="font-mono text-[#6D28D9]">{entry.network}</strong> ({entry.position}/{entry.pageKey}) — {entry.message}
+                        </span>
+                        <span className="font-mono text-[#6B6182] shrink-0">{entry.timestamp.slice(11, 19)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-[#E8E5F2] bg-white p-3.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[#120D1F]">Protection Firebase App Check (optionnelle)</span>
+                <span className="font-mono text-[11px] text-[#5E5475]">
+                  {(() => {
+                    const ac = getAppCheckStatus();
+                    if (ac.active) return 'Actif (reCAPTCHA v3)';
+                    if (ac.configured) return `Configuré mais inactif (${ac.error || 'vérifier la clé'})`;
+                    return 'Prêt (ajoutez VITE_RECAPTCHA_SITE_KEY pour activer)';
+                  })()}
+                </span>
+              </div>
             </div>
 
             {/* Autres balises de vérification & métadonnées */}
@@ -1850,6 +2175,203 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             </div>
           );
         })()}
+
+        {tab === 'voice' && (
+          <div className="space-y-6">
+            <form onSubmit={handleSaveVoiceConfig} className="rounded-2xl bg-white border border-[#E8E5F2] p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display font-bold text-xl text-[#120D1F]">Contrôle global BOOKLY VOICE (VoIP IA)</h2>
+                  <p className="text-xs text-[#5E5475]">
+                    Appels 100 % Internet (WebRTC / LiveKit) uniquement — aucun appel GSM ou téléphonie classique.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer bg-[#F5F3FF] px-3.5 py-2 rounded-xl text-[#5B21B6]">
+                  <input
+                    type="checkbox"
+                    checked={voiceConfig.enabled}
+                    onChange={(e) => setVoiceConfig({ ...voiceConfig, enabled: e.target.checked })}
+                    className="w-4 h-4 accent-[#6D28D9]"
+                  />
+                  <span>{voiceConfig.enabled ? 'Bookly Voice ACTIF' : 'En pause'}</span>
+                </label>
+              </div>
+
+              {voiceMsg && <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-800">{voiceMsg}</div>}
+              {voiceErr && <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-medium text-rose-700">{voiceErr}</div>}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <div>
+                  <label className="block font-semibold mb-1">Heure début autorisée</label>
+                  <input type="time" value={voiceConfig.allowedHoursStart} onChange={(e) => setVoiceConfig({ ...voiceConfig, allowedHoursStart: e.target.value })} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 font-mono" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Heure fin autorisée</label>
+                  <input type="time" value={voiceConfig.allowedHoursEnd} onChange={(e) => setVoiceConfig({ ...voiceConfig, allowedHoursEnd: e.target.value })} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 font-mono" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Rappel avant RDV (min)</label>
+                  <input type="number" min="5" max="240" value={voiceConfig.reminderMinutesBefore} onChange={(e) => setVoiceConfig({ ...voiceConfig, reminderMinutesBefore: Number(e.target.value) })} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 font-mono" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Voix IA</label>
+                  <select value={voiceConfig.voiceName} onChange={(e) => setVoiceConfig({ ...voiceConfig, voiceName: e.target.value as VoiceGlobalConfig['voiceName'] })} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 bg-white">
+                    <option value="Aoede">Aoede (chaleureuse)</option>
+                    <option value="Kore">Kore (professionnelle)</option>
+                    <option value="Charon">Charon (posée)</option>
+                    <option value="Fenrir">Fenrir (dynamique)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Langue par défaut</label>
+                  <select value={voiceConfig.defaultLanguage} onChange={(e) => setVoiceConfig({ ...voiceConfig, defaultLanguage: e.target.value as 'fr' | 'en' | 'es' })} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 bg-white">
+                    <option value="fr">Français</option>
+                    <option value="en">English</option>
+                    <option value="es">Español</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Plafond budget mensuel (€)</label>
+                  <input type="number" min="0" value={voiceConfig.maxBudgetEur} onChange={(e) => setVoiceConfig({ ...voiceConfig, maxBudgetEur: Number(e.target.value) })} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 font-mono" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Tentatives max.</label>
+                  <input type="number" min="0" max="5" value={voiceConfig.maxRetries} onChange={(e) => setVoiceConfig({ ...voiceConfig, maxRetries: Number(e.target.value) })} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 font-mono" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Rétention journaux (jours)</label>
+                  <input type="number" min="0" max="365" value={voiceConfig.retentionDays} onChange={(e) => setVoiceConfig({ ...voiceConfig, retentionDays: Number(e.target.value) })} className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2 font-mono" />
+                </div>
+                <div className="flex flex-col justify-center gap-2">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={voiceConfig.autoPauseOnBudgetExceeded} onChange={(e) => setVoiceConfig({ ...voiceConfig, autoPauseOnBudgetExceeded: e.target.checked })} className="w-4 h-4 accent-[#6D28D9]" />
+                    <span>Auto-pause si budget atteint</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={voiceConfig.recordConversations} onChange={(e) => setVoiceConfig({ ...voiceConfig, recordConversations: e.target.checked })} className="w-4 h-4 accent-[#6D28D9]" />
+                    <span>Conserver résumés (opt-in)</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="submit" disabled={voiceSaving} className="rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white px-5 py-2.5 text-xs font-semibold cursor-pointer">
+                  {voiceSaving ? 'Enregistrement...' : 'Enregistrer la configuration Voice'}
+                </button>
+                <button type="button" disabled={voiceTestingCall} onClick={handleDispatchTestVoipCall} className="rounded-xl border border-[#6D28D9] text-[#6D28D9] hover:bg-[#F5F3FF] px-4 py-2.5 text-xs font-semibold cursor-pointer">
+                  {voiceTestingCall ? 'Test serveur...' : 'Tester le dispatch VoIP (serveur)'}
+                </button>
+                <span className="text-xs font-mono text-[#5E5475] tabular-nums">
+                  Dépense estimée : {voiceConfig.currentSpendEur.toFixed(4)} € / {voiceConfig.maxBudgetEur.toFixed(2)} €
+                </span>
+              </div>
+            </form>
+
+            <BooklyCallPanel
+              user={admin}
+              title="BOOKLY CALL — Appels WebRTC & diagnostic infrastructure"
+              contacts={(() => {
+                const map = new Map<string, CallContactOption>();
+                for (const s of salons) {
+                  if (s.ownerId && s.ownerId !== admin.uid && !map.has(s.ownerId)) {
+                    map.set(s.ownerId, {
+                      uid: s.ownerId,
+                      name: s.name,
+                      subtitle: `Propriétaire · ${s.city || 'Salon'}`,
+                      salonId: s.id,
+                      salonName: s.name,
+                    });
+                  }
+                }
+                return Array.from(map.values()).slice(0, 30);
+              })()}
+            />
+
+            <BooklyVoicePanel
+              role="super_admin"
+              language={voiceConfig.defaultLanguage}
+              calls={voiceCalls}
+            />
+          </div>
+        )}
+
+        {tab === 'automations' && (
+          <div className="space-y-6">
+            <div className="rounded-2xl bg-white border border-[#E8E5F2] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#E8E5F2] flex items-center justify-between">
+                <h2 className="font-display font-bold text-base text-[#120D1F]">
+                  Journal des automatisations idempotentes ({automationJobs.length})
+                </h2>
+                <span className="text-xs text-[#5E5475]">Anti-doublon actif</span>
+              </div>
+              {automationJobs.length === 0 ? (
+                <p className="p-6 text-sm text-[#5E5475]">Aucun événement d’automatisation enregistré.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[#F7F6FB] text-[#5E5475]">
+                      <tr>
+                        <th className="text-left px-4 py-2.5 font-semibold">Date</th>
+                        <th className="text-left px-4 py-2.5 font-semibold">Événement</th>
+                        <th className="text-left px-4 py-2.5 font-semibold">Détail</th>
+                        <th className="text-left px-4 py-2.5 font-semibold">Statut</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1EEF8]">
+                      {automationJobs.slice(0, 60).map((job) => (
+                        <tr key={job.id}>
+                          <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap">{(job.createdAt || '').slice(0, 16).replace('T', ' ')}</td>
+                          <td className="px-4 py-2.5 font-mono text-[#6D28D9]">{job.eventType}</td>
+                          <td className="px-4 py-2.5 text-[#120D1F]">{job.payloadSummary}</td>
+                          <td className="px-4 py-2.5 font-semibold text-emerald-700">{job.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-white border border-[#E8E5F2] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#E8E5F2] flex items-center gap-2">
+                <Flag className="w-4 h-4 text-rose-600" />
+                <h2 className="font-display font-bold text-base text-[#120D1F]">
+                  Signalements de modération ({reportsList.length})
+                </h2>
+              </div>
+              {reportsList.length === 0 ? (
+                <p className="p-6 text-sm text-[#5E5475]">Aucun signalement reçu.</p>
+              ) : (
+                <div className="divide-y divide-[#F1EEF8]">
+                  {reportsList.map((rep) => (
+                    <div key={rep.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                      <div>
+                        <p className="font-bold text-[#120D1F]">{rep.salonName || 'Salon'} — {rep.reason}</p>
+                        {rep.details && <p className="text-[#5E5475] mt-0.5">{rep.details}</p>}
+                        <p className="text-[11px] text-[#6B6182] mt-0.5">Par {rep.reporterName || rep.reporterUid} · {(rep.createdAt || '').slice(0, 10)}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="px-2.5 py-1 rounded-lg bg-[#F5F3FF] text-[#5B21B6] font-semibold">{rep.status}</span>
+                        {rep.status !== 'resolved' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await updateDoc(doc(db, 'reports', rep.id), { status: 'resolved' });
+                              setReportsList((prev) => prev.map((r) => (r.id === rep.id ? { ...r, status: 'resolved' } : r)));
+                            }}
+                            className="rounded-lg bg-emerald-600 text-white px-3 py-1 font-semibold cursor-pointer"
+                          >
+                            Résolu
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );

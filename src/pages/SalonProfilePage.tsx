@@ -22,14 +22,18 @@ import {
   Star,
   X,
   Check,
+  Flag,
+  Heart,
   Video,
 } from 'lucide-react';
 import { db, safeUrl } from '../lib/firebase';
 import {
   createAtomicBooking,
   DEFAULT_HOURS,
-  generateTimeSlots,
+  generateSmartTimeSlots,
   getOccupiedSlots,
+  submitSalonReport,
+  updateBookingAntiWaitStatus,
 } from '../lib/booklyService';
 import {
   BOOKLY_ASSETS,
@@ -53,6 +57,7 @@ interface SalonProfilePageProps {
   user: UserProfile | null;
   onNavigate: (view: AppView) => void;
   onRequireSignIn: () => void;
+  onToggleFavorite?: (salonId: string) => void;
   onBookingCreated: (booking: Booking) => void;
 }
 
@@ -64,6 +69,7 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
   user,
   onNavigate,
   onRequireSignIn,
+  onToggleFavorite,
   onBookingCreated,
 }) => {
   const isOnline = useOnlineStatus();
@@ -75,6 +81,10 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportReason, setReportReason] = useState('Informations inexactes');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportSent, setReportSent] = useState(false);
   const qrRef = useRef<HTMLDivElement>(null);
 
   // Zero-distraction Booking Modal state (NO ads shown inside!)
@@ -96,6 +106,7 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
   const [reviewSending, setReviewSending] = useState(false);
 
   const shareUrl = `${window.location.origin}/?salon=${encodeURIComponent(salon.id)}`;
+  const isFavorite = Boolean(user?.favoriteSalonIds?.includes(salon.id));
 
   useEffect(() => {
     let cancelled = false;
@@ -244,9 +255,61 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
 
   const cover = safeUrl(salon.coverUrl) || BOOKLY_ASSETS.salonElegance;
   const hours = salon.hours && salon.hours.length > 0 ? salon.hours : DEFAULT_HOURS;
-  const timeSlots = generateTimeSlots('09:00', '19:30', 30);
-  const staffUnavailableToday = selectedStaff && (selectedStaff.unavailableDates || []).includes(selectedDate);
-  const salonClosedToday = (salon.closedDates || []).includes(selectedDate);
+  const eligibleStaff =
+    selectedService?.staffIds && selectedService.staffIds.length > 0
+      ? staff.filter((st) => selectedService.staffIds?.includes(st.id))
+      : staff;
+  const smartSlots = generateSmartTimeSlots({
+    salon,
+    staff: selectedStaff,
+    service: selectedService,
+    date: selectedDate,
+    occupiedTimes: occupiedSlots,
+    stepMin: 30,
+  });
+  const timeSlots = smartSlots.slots;
+  const unavailableMessage = smartSlots.unavailableReason;
+
+  const handleSubmitReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) {
+      onRequireSignIn();
+      return;
+    }
+    await submitSalonReport({
+      reporterUid: user.uid,
+      reporterName: user.displayName,
+      salonId: salon.id,
+      salonName: salon.name,
+      reason: reportReason,
+      details: reportDetails,
+    });
+    setReportSent(true);
+    setReportDetails('');
+  };
+
+  const handleTicketArrived = async (bk: Booking) => {
+    await updateBookingAntiWaitStatus(bk, 'arrived', {
+      notifyRecipientUid: bk.salonOwnerId,
+      notificationType: 'client_arrived',
+      notificationTitle: `Client arrivé : ${bk.clientName}`,
+      notificationMessage: `${bk.clientName} (Ticket ${bk.ticketCode}) signale son arrivée au salon.`,
+      automationEvent: 'client_arrived',
+    });
+    setConfirmedTicket({ ...bk, status: 'arrived', arrivedAt: new Date().toISOString() });
+  };
+
+  const handleTicketLate = async (bk: Booking) => {
+    await updateBookingAntiWaitStatus(bk, 'on_the_way', {
+      clientLateConfirmed: true,
+      notifyRecipientUid: bk.salonOwnerId,
+      notificationType: 'client_late',
+      notificationTitle: `Retard annoncé : ${bk.clientName}`,
+      notificationMessage: `${bk.clientName} (Ticket ${bk.ticketCode}) signale être en retard pour ${bk.time}.`,
+      automationEvent: 'client_late',
+    });
+    setConfirmedTicket({ ...bk, status: 'on_the_way', clientLateConfirmed: true });
+  };
 
   const tabs: Array<{ id: ProfileTab; label: string }> = [
     { id: 'about', label: 'À propos' },
@@ -332,7 +395,21 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
                 <span>Réserver un rendez-vous</span>
               </button>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {onToggleFavorite && (
+                  <button
+                    type="button"
+                    onClick={() => (user ? onToggleFavorite(salon.id) : onRequireSignIn())}
+                    className={`p-2.5 rounded-xl transition-colors cursor-pointer ${
+                      isFavorite
+                        ? 'bg-rose-50 text-rose-600'
+                        : 'bg-[#F5F3FF] text-[#5B21B6] hover:bg-[#EDE9FE]'
+                    }`}
+                    title={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                  >
+                    <Heart className={`w-4 h-4 ${isFavorite ? 'fill-rose-500' : ''}`} />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleShareWhatsApp}
@@ -356,6 +433,21 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
                   title="Afficher le QR Code du salon"
                 >
                   <QrCode className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!user) {
+                      onRequireSignIn();
+                      return;
+                    }
+                    setReportSent(false);
+                    setShowReportModal(true);
+                  }}
+                  className="p-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 transition-colors cursor-pointer"
+                  title="Signaler ce salon"
+                >
+                  <Flag className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -699,10 +791,10 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
                 <label className="block text-xs font-semibold text-[#120D1F] mb-2">2. Choisissez votre coiffeur</label>
                 <select
                   value={selectedStaff?.id || ''}
-                  onChange={(e) => setSelectedStaff(staff.find((s) => s.id === e.target.value) || null)}
+                  onChange={(e) => setSelectedStaff(eligibleStaff.find((s) => s.id === e.target.value) || null)}
                   className="w-full rounded-xl border border-[#D4CDEE] px-4 py-3 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
                 >
-                  {staff.map((st) => (
+                  {eligibleStaff.map((st) => (
                     <option key={st.id} value={st.id}>
                       {st.name} — {st.role}
                     </option>
@@ -737,30 +829,26 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#120D1F] mb-2">4. Créneaux disponibles en temps réel</label>
-                {salonClosedToday || staffUnavailableToday ? (
+                <label className="block text-xs font-semibold text-[#120D1F] mb-2">
+                  4. Créneaux disponibles en temps réel
+                </label>
+                {unavailableMessage ? (
                   <p className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-800">
-                    {salonClosedToday
-                      ? 'Le salon est fermé exceptionnellement à cette date.'
-                      : `${selectedStaff?.name} a signalé un empêchement à cette date.`}
+                    {unavailableMessage}
                   </p>
                 ) : (
                   <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                     {timeSlots.map((slot) => {
-                      const isTaken = occupiedSlots.includes(slot);
                       const isSelected = selectedTime === slot;
                       return (
                         <button
                           key={slot}
                           type="button"
-                          disabled={isTaken}
                           onClick={() => setSelectedTime(slot)}
                           className={`min-h-[44px] py-2 rounded-xl text-xs font-mono font-semibold transition-colors tabular-nums cursor-pointer ${
-                            isTaken
-                              ? 'bg-slate-100 text-slate-400 line-through cursor-not-allowed'
-                              : isSelected
-                                ? 'bg-[#6D28D9] text-white'
-                                : 'bg-[#F5F3FF] text-[#120D1F] hover:bg-[#EDE9FE]'
+                            isSelected
+                              ? 'bg-[#6D28D9] text-white'
+                              : 'bg-[#F5F3FF] text-[#120D1F] hover:bg-[#EDE9FE]'
                           }`}
                         >
                           {slot}
@@ -769,6 +857,12 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
                     })}
                   </div>
                 )}
+                <p className="text-[11px] text-[#6B6182] mt-2">
+                  Annulation / modification :{' '}
+                  {salon.allowModification === false
+                    ? 'non modifiable en ligne.'
+                    : `jusqu’à ${salon.cancellationHoursBefore ?? 2}h avant le rendez-vous.`}
+                </p>
               </div>
 
               <div>
@@ -835,8 +929,65 @@ export const SalonProfilePage: React.FC<SalonProfilePageProps> = ({
         </div>
       )}
 
+      {/* Report Modal */}
+      {showReportModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0714]/75 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleSubmitReport}
+            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-[#E8E5F2] space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-lg text-[#120D1F]">Signaler {salon.name}</h3>
+              <button
+                type="button"
+                onClick={() => setShowReportModal(false)}
+                className="p-1.5 rounded-lg hover:bg-[#F5F3FF] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {reportSent ? (
+              <p className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs text-emerald-800">
+                Merci, votre signalement a été transmis à l’équipe de modération Bookly.
+              </p>
+            ) : (
+              <>
+                <select
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm bg-white"
+                >
+                  <option>Informations inexactes</option>
+                  <option>Horaires non respectés</option>
+                  <option>Contenu inapproprié</option>
+                  <option>Autre problème</option>
+                </select>
+                <textarea
+                  rows={3}
+                  value={reportDetails}
+                  onChange={(e) => setReportDetails(e.target.value)}
+                  placeholder="Précisez votre signalement (optionnel)..."
+                  className="w-full rounded-xl border border-[#D4CDEE] px-3 py-2.5 text-sm"
+                />
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold py-2.5 text-sm cursor-pointer"
+                >
+                  Envoyer le signalement
+                </button>
+              </>
+            )}
+          </form>
+        </div>
+      )}
+
       {/* Ticket confirmation modal */}
-      <TicketModal booking={confirmedTicket} onClose={() => setConfirmedTicket(null)} />
+      <TicketModal
+        booking={confirmedTicket}
+        onClose={() => setConfirmedTicket(null)}
+        onClientArrived={handleTicketArrived}
+        onClientLate={handleTicketLate}
+      />
     </div>
   );
 };

@@ -14,7 +14,7 @@ import {
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { ShieldAlert, Sparkles } from 'lucide-react';
 import { auth, db, googleProvider, testConnection } from './lib/firebase';
-import { DEFAULT_PLATFORM_CONFIG } from './lib/booklyService';
+import { DEFAULT_PLATFORM_CONFIG, toggleFavoriteSalon } from './lib/booklyService';
 import {
   SUPER_ADMIN_EMAIL,
   type Advertisement,
@@ -41,6 +41,7 @@ import { ClientDashboard } from './pages/ClientDashboard';
 import { SalonDashboard } from './pages/SalonDashboard';
 import { SuperAdminDashboard } from './pages/SuperAdminDashboard';
 import { AboutPage, ContactPage } from './pages/AboutContactPages';
+import { BooklyCallProvider } from './components/BooklyCallManager';
 
 class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError: boolean; message: string }> {
   constructor(props: { children: React.ReactNode }) {
@@ -315,6 +316,16 @@ function BooklyApp() {
     await refreshUserBookings();
   };
 
+  const handleToggleFavorite = async (salonId: string) => {
+    if (!user) {
+      handleSignIn();
+      return;
+    }
+    const nextIds = await toggleFavoriteSalon(user.uid, user.favoriteSalonIds || [], salonId);
+    setUser({ ...user, favoriteSalonIds: nextIds });
+    showToast(nextIds.includes(salonId) ? 'Salon ajouté à vos favoris.' : 'Salon retiré de vos favoris.');
+  };
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#0B0714] flex flex-col items-center justify-center gap-4">
@@ -333,23 +344,26 @@ function BooklyApp() {
           description="Connectez-vous pour retrouver vos réservations, vos tickets QR code, vos points de fidélité et vos rappels."
           onSignIn={handleSignIn}
           onBack={() => navigate({ page: 'home' })}
+          integrationsConfig={integrationsConfig}
         />
       );
     }
     return (
-      <>
+      <BooklyCallProvider user={user} ownedSalonId={ownedSalon?.id}>
         <ClientDashboard
           user={user}
           bookings={clientBookings}
+          salons={salons}
           notifications={notifications}
           ads={ads}
           onNavigate={navigate}
           onUserUpdated={setUser}
+          onToggleFavorite={handleToggleFavorite}
           onBookingsChanged={refreshUserBookings}
         />
-        <PartnerAdBanner position="bottom" pageKey="client" />
+        <PartnerAdBanner position="bottom" pageKey="client" config={integrationsConfig} />
         <OfflineIndicator />
-      </>
+      </BooklyCallProvider>
     );
   }
 
@@ -361,11 +375,12 @@ function BooklyApp() {
           description="Connectez-vous pour créer ou gérer votre salon, vos horaires, votre équipe, vos services et vos réservations."
           onSignIn={handleSignIn}
           onBack={() => navigate({ page: 'home' })}
+          integrationsConfig={integrationsConfig}
         />
       );
     }
     return (
-      <>
+      <BooklyCallProvider user={user} ownedSalonId={ownedSalon?.id}>
         <SalonDashboard
           user={user}
           salon={ownedSalon}
@@ -376,9 +391,9 @@ function BooklyApp() {
           onSalonCreatedOrUpdated={handleRefreshAll}
           onBookingsChanged={refreshUserBookings}
         />
-        <PartnerAdBanner position="bottom" pageKey="salon_dashboard" />
+        <PartnerAdBanner position="bottom" pageKey="salon_dashboard" config={integrationsConfig} />
         <OfflineIndicator />
-      </>
+      </BooklyCallProvider>
     );
   }
 
@@ -391,11 +406,12 @@ function BooklyApp() {
           onSignIn={!user ? handleSignIn : undefined}
           onBack={() => navigate({ page: 'home' })}
           restricted={Boolean(user && !isAdmin)}
+          integrationsConfig={integrationsConfig}
         />
       );
     }
     return (
-      <>
+      <BooklyCallProvider user={user} ownedSalonId={ownedSalon?.id}>
         <IntegrationsHeadManager config={integrationsConfig} isPublicRoute={false} />
         <SuperAdminDashboard
           admin={user}
@@ -406,14 +422,15 @@ function BooklyApp() {
           onNavigate={navigate}
           onRefreshAll={handleRefreshAll}
         />
-        <PartnerAdBanner position="bottom" pageKey="admin" />
+        <PartnerAdBanner position="bottom" pageKey="admin" config={integrationsConfig} />
         <OfflineIndicator />
-      </>
+      </BooklyCallProvider>
     );
   }
 
   // Public site layout (Accueil, Découvrir, Profil Salon, À propos, Contact)
   return (
+    <BooklyCallProvider user={user} ownedSalonId={ownedSalon?.id}>
     <div className="min-h-screen flex flex-col bg-white">
       <PublicHeader
         view={view}
@@ -435,6 +452,7 @@ function BooklyApp() {
       <PartnerAdBanner
         position="top"
         pageKey={view.page === 'salon' ? `salon-${view.salonId}` : view.page}
+        config={integrationsConfig}
       />
 
       <main className="flex-1">
@@ -448,7 +466,13 @@ function BooklyApp() {
           />
         )}
         {view.page === 'discover' && (
-          <DiscoverPage salons={salons} ads={ads} onNavigate={navigate} />
+          <DiscoverPage
+            salons={salons}
+            ads={ads}
+            user={user}
+            onToggleFavorite={handleToggleFavorite}
+            onNavigate={navigate}
+          />
         )}
         {view.page === 'salon' &&
           (activeSalon ? (
@@ -458,6 +482,7 @@ function BooklyApp() {
               user={user}
               onNavigate={navigate}
               onRequireSignIn={handleSignIn}
+              onToggleFavorite={handleToggleFavorite}
               onBookingCreated={() => {
                 refreshUserBookings();
                 showToast('Réservation confirmée ! Votre ticket QR code est prêt.');
@@ -485,6 +510,7 @@ function BooklyApp() {
       <PartnerAdBanner
         position="bottom"
         pageKey={view.page === 'salon' ? `salon-${view.salonId}` : view.page}
+        config={integrationsConfig}
       />
       <PublicFooter onNavigate={navigate} />
       <IntegrationsHeadManager config={integrationsConfig} isPublicRoute />
@@ -497,6 +523,7 @@ function BooklyApp() {
         </div>
       )}
     </div>
+    </BooklyCallProvider>
   );
 }
 
@@ -506,7 +533,8 @@ const AuthGateCard: React.FC<{
   restricted?: boolean;
   onSignIn?: () => void;
   onBack: () => void;
-}> = ({ title, description, restricted = false, onSignIn, onBack }) => (
+  integrationsConfig: IntegrationsConfig;
+}> = ({ title, description, restricted = false, onSignIn, onBack, integrationsConfig }) => (
   <div className="min-h-screen bg-[#0B0714] flex flex-col">
     <div className="flex-1 flex items-center justify-center p-4">
       <div className="w-full max-w-md rounded-3xl bg-white p-8 text-center shadow-2xl">
@@ -537,7 +565,7 @@ const AuthGateCard: React.FC<{
         </button>
       </div>
     </div>
-    <PartnerAdBanner position="bottom" pageKey="auth" />
+    <PartnerAdBanner position="bottom" pageKey="auth" config={integrationsConfig} />
   </div>
 );
 
